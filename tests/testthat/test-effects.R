@@ -72,6 +72,8 @@ test_that("effects of two covariates are surfaces", {
   points <- data.frame(x = mask[c(1, 40, 90), "x"], y = mask[c(1, 40, 90), "y"])
   eff <- term.effect(fit, "s(x,y)", points)
   expect_equal(term.effect(fit, "x", points), eff)
+  ## Spaces in labels are ignored.
+  expect_equal(term.effect(fit, "s(x, y)", points), eff)
   p <- predict(fit, newdata = cbind(points, noise = 8), type = "link", realnames = "D")$D$Estimate
   expect_equal(eff$est - p, rep(mean(eff$est - p), nrow(points)), tolerance = 1e-8)
   ## By default, on a grid of pixels within the mask's buffer of the detectors.
@@ -152,4 +154,61 @@ test_that("effects are available for factors, for parameters other than D, and f
   expect_error(term.effect(fit, "hab", par = "g0"), "no covariates")
   expect_error(quiet.plot(fit, type = "effect", par = "sigma"), "more than one effect")
   expect_error(quiet.plot(fit, type = "effect", par = "g0"), "has no covariates")
+})
+
+test_that("effects of mask-level covariates can be mapped", {
+  fit <- ihd.effect.fit(~ noise + forest_volumn)
+  mask <- get.mask(fit)[[1]]
+  mask_data <- get.par.extend.data(fit)$mask
+  for(term in c("noise", "forest_volumn")){
+    ## By default, over the mask, with the covariates at the mask points. With pixels on the
+    ## mask's grid, there is one for each mask point.
+    out <- quiet.plot(fit, type = "effect", term = term, map = TRUE, se = TRUE, ask = FALSE,
+                      x.pixels = length(unique(mask[, "x"])), y.pixels = length(unique(mask[, "y"])))[[1]]
+    expect_equal(nrow(out), nrow(mask))
+    at <- match(paste(round(out$x, 6), round(out$y, 6)), paste(round(mask[, "x"], 6), round(mask[, "y"], 6)))
+    expect_false(anyNA(at))
+    expect_equal(out[[term]], mask_data[[term]][at], ignore_attr = TRUE)
+    expect_equal(out$est, term.effect(fit, term, out[term])$est)
+    ## At points provided, e.g., in a new region.
+    new <- data.frame(x = mask[, "x"] + 1000, y = mask[, "y"], mask_data[term])
+    out <- quiet.plot(fit, type = "effect", term = term, map = TRUE, newdata = new)[[1]]
+    expect_equal(out[c("x", "y")], new[c("x", "y")], ignore_attr = TRUE)
+    expect_equal(out$est, term.effect(fit, term, new[term])$est)
+    expect_error(quiet.plot(fit, type = "effect", term = term, map = TRUE, newdata = new[c("x", "y")]),
+                 "must include")
+  }
+  ## Detectors are shown by default, can be styled, or left off.
+  expect_no_error(quiet.plot(fit, type = "effect", term = "noise", map = TRUE, trap.plot = list(col = "red", pch = 16)))
+  expect_no_error(quiet.plot(fit, type = "effect", term = "noise", map = TRUE, trap.plot = FALSE))
+  expect_error(quiet.plot(fit, type = "effect", term = "noise", map = TRUE, trap.plot = "red"), "trap.plot")
+  expect_no_error(quiet.plot(fit, type = "Dsurf", trap.plot = list(col = "red")))
+  ## Points in unsuitable habitat defined by the covariate the effect depends on are left out, as
+  ## its values there might not be in the fitted masks: here, the level "low".
+  dat <- read.acre(captures = ihd$capt, traps = ihd$traps, loc.cov = ihd$loc.cov,
+                   control.mask = list(buffer = ihd$control.mask$buffer, nx = 16),
+                   unsuitable = forest_volumn == "low")
+  fit_u <- fit.quietly(dat, list(model = list(D = ~ forest_volumn + noise), detfn = 'hn',
+                                 optim.opts = list(fix = list(g0 = 1))))
+  new <- data.frame(x = 1:3, y = 0, forest_volumn = c("high", "low", "median"), noise = c(6, 8, 10))
+  for(include in c(TRUE, FALSE)){
+    out <- quiet.plot(fit_u, type = "effect", term = "forest_volumn", map = TRUE, newdata = new,
+                      include.unsuitable = include)[[1]]
+    expect_equal(out$x, c(1, 3))
+  }
+  ## Or shown in their own colour.
+  out_col <- quiet.plot(fit_u, type = "effect", term = "forest_volumn", map = TRUE, newdata = new,
+                        unsuitable.col = "grey")[[1]]
+  expect_equal(out_col, out)
+  expect_error(quiet.plot(fit_u, type = "effect", term = "forest_volumn", map = TRUE, newdata = new[2, ]),
+               "unsuitable habitat")
+  ## For other effects, they are included by default, or left out, which needs the covariates
+  ## that define unsuitable habitat.
+  out <- quiet.plot(fit_u, type = "effect", term = "noise", map = TRUE, newdata = new)[[1]]
+  expect_equal(out$est, term.effect(fit_u, "noise", new$noise)$est)
+  out <- quiet.plot(fit_u, type = "effect", term = "noise", map = TRUE, newdata = new,
+                    include.unsuitable = FALSE)[[1]]
+  expect_equal(out$x, c(1, 3))
+  expect_error(quiet.plot(fit_u, type = "effect", term = "noise", map = TRUE, newdata = new[c("x", "y", "noise")],
+                          include.unsuitable = FALSE), "Cannot evaluate 'unsuitable'")
 })
