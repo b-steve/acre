@@ -1003,11 +1003,56 @@ run.tmb <- function(spec, tracing, gr.skip, two.stage){
          "use s(..., fx = TRUE) for an unpenalised smooth.")
   }
 
-  if(!gr.skip) {
-    ## Have TMB build the likelihood function. The random effects for penalised smooths are
-    ## integrated out using the Laplace approximation.
+  if(is.smooth){
+    ## Penalised smooths: the random effects are parameters of a penalised likelihood, and their
+    ## standard deviations are estimated as in mgcv; see fit.penalised().
+    obj <- TMB::MakeADFun(data = data, parameters = parameters, map = map, silent = TRUE, DLL = "acre")
+    trace <- NULL
+    if(tracing){
+      ## The fixed coefficients are printed on the original scale, as for other fits, followed
+      ## by the standard deviations of the random effects; the random effects are not printed.
+      i_b <- names(obj$par) != "log_sigma_u"
+      b_names <- names(obj$par)[i_b]
+      par_names <- get.coef.names(b_names[b_names != "u"], name.extend.par, data.trap, data.mask)
+      par_names <- par_names[!par_names %in% smooth.re$z_names]
+      G_trace <- G_lst
+      for(p in unique(smooth.re$u_par)){
+        p_tmb <- gsub("\\.", "_", p)
+        i <- fixed.coef.index(spec$data.par[spec$data.par$par == p, ])
+        G_trace[[p_tmb]] <- G_lst[[p_tmb]][i, i, drop = FALSE]
+      }
+      trace <- list(cols = c(par_names, paste0("sd.", smooth.re$sd_par, ".", smooth.re$sd_labels)),
+                    values = function(b, rho){
+                      p <- b[b_names != "u"]
+                      p_names <- b_names[b_names != "u"]
+                      for(i in unique(p_names)){
+                        k <- p_names == i
+                        p[k] <- G_trace[[i]] %*% p[k]
+                      }
+                      c(as.numeric(p), exp(rho))
+                    })
+    }
+    pen <- fit.penalised(obj, smooth.re, trace = trace)
+    if(pen$convergence != 0) warning("Penalised smooths: ", pen$message, ".", call. = FALSE)
+    i_sd <- names(obj$par) == "log_sigma_u"
+    opt <- list(par = pen$par[!i_sd], objective = pen$objective, convergence = pen$convergence,
+                iterations = pen$iterations, message = pen$message)
+    par_best <- pen$par
+    ## Estimates and covariances of the reported quantities by the delta method, with the
+    ## covariance of the coefficients and random effects from the inverse of the Hessian of the
+    ## penalised likelihood, as in mgcv.
+    cov_fixed <- solve(pen$H)
+    rep_obj <- TMB::MakeADFun(data = data, parameters = parameters, map = map, ADreport = TRUE,
+                              silent = TRUE, DLL = "acre")
+    value <- rep_obj$fn(pen$par)
+    J <- rep_obj$gr(pen$par)[, !i_sd, drop = FALSE]
+    rm(rep_obj)
+    cov <- J %*% cov_fixed %*% t(J)
+    o <- list(value = value, sd = sqrt(diag(cov)), cov = cov, par.fixed = opt$par,
+              cov.fixed = cov_fixed, gradient.fixed = matrix(pen$gradient, nrow = 1))
+  } else if(!gr.skip) {
+    ## Have TMB build the likelihood function.
     obj <- TMB::MakeADFun(data = data, parameters = parameters, map = map,
-                          random = if(is.smooth) "u" else NULL,
                           silent = TRUE, DLL="acre")
     ## True so that the Hessian is calculated alongside when we optimise.
     obj$hessian <- TRUE
@@ -1018,19 +1063,6 @@ run.tmb <- function(spec, tracing, gr.skip, two.stage){
       ## These need to correspond to the GLM design matrix column names.
       par_names <- get.coef.names(names(obj$par), name.extend.par,
                                   data.trap, data.mask)
-      G_trace <- G_lst
-      if(is.smooth){
-        ## The random effects are not in the parameter vector, but the standard deviations are.
-        par_names <- par_names[!par_names %in% smooth.re$z_names]
-        i_sd <- which(par_names == "log_sigma_u")
-        par_names <- append(par_names[-i_sd], paste0("log_sigma_u.", smooth.re$sd_par, ".", smooth.re$sd_labels),
-                            after = i_sd - 1)
-        for(p in unique(smooth.re$u_par)){
-          i <- fixed.coef.index(spec$data.par[spec$data.par$par == p, ])
-          G_trace[[gsub("\\.", "_", p)]] <- G_lst[[gsub("\\.", "_", p)]][i, i, drop = FALSE]
-        }
-        G_trace$log_sigma_u <- diag(length(parameters$log_sigma_u))
-      }
 
       tap <- make.buffer.printer(trace.cols = par_names,
                                  step = "none",
@@ -1042,8 +1074,8 @@ run.tmb <- function(spec, tracing, gr.skip, two.stage){
 
       ## Wrap the objective / gradient functions, so each time they are
       ## evaluated, we print the custom trace information.
-      obj$fn <- tap.fn(orig_fn, tap, par_names, G_trace)
-      obj$gr <- tap.gr(orig_gr, tap, par_names, G_trace)
+      obj$fn <- tap.fn(orig_fn, tap, par_names, G_lst)
+      obj$gr <- tap.gr(orig_gr, tap, par_names, G_lst)
     }
 
     opt <- stats::nlminb(obj$par, obj$fn, obj$gr, control=list(trace=0))
@@ -1056,6 +1088,7 @@ run.tmb <- function(spec, tracing, gr.skip, two.stage){
     }
 
     o <- TMB::sdreport(obj)
+    par_best <- obj$env$last.par.best
   } else {
     ## In the case we don't use TMB to calculate the gradients, we will need to
     ## proceed slightly differently.
@@ -1096,12 +1129,12 @@ run.tmb <- function(spec, tracing, gr.skip, two.stage){
     H <- stats::optimHess(opt$par, fn.base)
     H <- solve(H)
     o <- gr.free.o.restore(fn.base, opt, H, parameters, param.og.4cpp, dims$n.sessions)
+    par_best <- opt$par
   }
 
   ## The detection probabilities at the mask points, at the estimates, for p.dot(). Reporting
   ## them is a single evaluation of the likelihood, without derivatives.
   p_dot <- tryCatch({
-    par_best <- if(gr.skip) opt$par else obj$env$last.par.best
     p_dot_all <- obj$report(par_best)$p_dot_all
     unname(split(as.vector(p_dot_all), data.mask$session))
   }, error = function(e) NULL)
@@ -1131,9 +1164,8 @@ run.tmb <- function(spec, tracing, gr.skip, two.stage){
   ## wiggly the smooths are.
   smooth <- NULL
   if(is.smooth){
-    i_sd <- names(o$par.fixed) == "log_sigma_u"
-    log_sd <- o$par.fixed[i_sd]
-    log_sd_se <- sqrt(diag(o$cov.fixed)[i_sd])
+    log_sd <- unname(pen$par[names(pen$par) == "log_sigma_u"])
+    log_sd_se <- sqrt(diag(pen$log.sd.cov))
     smooth <- data.frame(par = smooth.re$sd_par, term = smooth.re$sd_labels,
                            n.re = as.vector(table(factor(smooth.re$re_fac, levels = seq_along(log_sd)))),
                            sd = exp(log_sd), se = exp(log_sd) * log_sd_se,
