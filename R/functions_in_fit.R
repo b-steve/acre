@@ -1956,7 +1956,19 @@ make.buffer.printer <- function(trace.cols,
     invisible(NULL)
   }
   
-  list(on_fn_evaluation = on.fn.evaluation, on_gr_evaluation = on.gr.evaluation)
+  ## Forgets the best value so far and the last printed parameters, for when the function being
+  ## minimised changes, as for penalised smooths when their standard deviations are updated.
+  reset <- function() {
+    st$best_f <- Inf
+    st$prev_print_par <- NULL
+    st$buf_fn_par <- NULL
+    st$buf_fn_f <- NULL
+    st$buf_gr_par <- NULL
+    st$buf_gr_mgc <- NA_real_
+    invisible(NULL)
+  }
+
+  list(on_fn_evaluation = on.fn.evaluation, on_gr_evaluation = on.gr.evaluation, reset = reset)
   
 }
 
