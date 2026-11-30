@@ -184,7 +184,7 @@ show.detfn <- function(fit, newdata = NULL, skip.extend.param = NULL, xlim = NUL
 #' @keywords internal
 show.Dsurf <- function(fit, session = NULL, show.cv = FALSE, newdata = NULL, D.cov = NULL, xlim = NULL, ylim = NULL,
                         x.pixels = 50, y.pixels = 50, zlim = NULL, scale = 1, plot.contours = FALSE,
-                        add = FALSE, convert.loc2mask= NULL, arg.col = 100, trap.plot = NULL, ...){
+                        add = FALSE, convert.loc2mask= NULL, arg.col = 100, trap.plot = TRUE, ...){
   
   if (isTRUE(fit$CL)) {
     stop("Density surfaces are not available for conditional-likelihood fits.")
@@ -237,20 +237,32 @@ show.Dsurf <- function(fit, session = NULL, show.cv = FALSE, newdata = NULL, D.c
                        col = faded.virdis(arg.col, min.alpha = 0.65), add = TRUE, legend.width = 2.5)
   }
   
-  if(!is.null(session)){
-    traps <- get.trap(fit)[[session]]
-    if(is.null(trap.plot$col)) trap_col <- 1
-    if(is.null(trap.plot$pch)) trap_pch <- 4
-    if(is.null(trap.plot$lwd)) trap_lwd <- 2
-    points(traps, col = trap_col, pch = trap_pch, lwd = trap_lwd)
-  }
-  
   if (plot.contours){
     suppressWarnings(contour(x = unique.x, y = unique.y, z = z, levels = levels,
             drawlabels = TRUE, add = TRUE, asp = 1))
   }
 
+  ## The detectors for the session shown, on top of the surface and contours.
+  draw.traps(get.trap(fit)[[ifelse(is.null(session), 1, session)]], trap.plot)
+
   invisible(pred)
+}
+
+
+## Draws detectors on a plot.
+##
+## traps:     A matrix or data frame of the detectors' coordinates, x and y.
+## trap.plot: TRUE to draw them with crosses, FALSE not to draw them, or a list of arguments for
+##            points(), e.g., list(col = "red", pch = 16), which replace the defaults.
+draw.traps <- function(traps, trap.plot = TRUE){
+  if(isFALSE(trap.plot)) return(invisible(NULL))
+  if(!isTRUE(trap.plot) && !is.list(trap.plot)){
+    stop("'trap.plot' must be TRUE, FALSE, or a list of arguments for points().", call. = FALSE)
+  }
+  args <- utils::modifyList(list(col = 1, pch = 4, lwd = 2), if(is.list(trap.plot)) trap.plot else list())
+  traps <- as.matrix(traps)
+  do.call(graphics::points, c(list(x = traps[, 1], y = traps[, 2]), args))
+  invisible(NULL)
 }
 
 
@@ -726,6 +738,10 @@ plot.acre.data <- function(x, type = NULL, call.id = NULL, animal.id = NULL,
 #' * `shade`: (Still to write)
 #' * `level`: (Still to write)
 #' * `p.dot.min`: (Still to write)
+#' * `map`: (Still to write)
+#' * `include.unsuitable`: (Still to write)
+#' * `unsuitable.col`: (Still to write)
+#' * `trap.plot`: (Still to write)
 #' * `add`: (Still to write)
 #' * `x.pixels`: (Still to write)
 #' * `y.pixels`: (Still to write)
