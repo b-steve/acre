@@ -114,6 +114,323 @@ fixed.coef.index <- function(n){
     n$n_col_full + seq_len(n$n_col_mask - n$n_col_rand_mask))
 }
 
+## Fits a model with penalised smooths. TMB's Laplace approximation (MakeADFun(random = "u"))
+## tapes derivatives of the gradient and Hessian of the whole likelihood, which takes a lot of
+## time and memory when the random effects affect every mask point and detector, as they do for
+## a smooth in the model for a detection function parameter. Instead, following mgcv, for given
+## standard deviations of the random effects, the coefficients and random effects maximise the
+## penalised likelihood, which only needs the tape of the likelihood used for fits without random
+## effects. The standard deviations maximise a Laplace approximation to the restricted likelihood,
+## in which all coefficients and random effects are integrated out, which only needs the Hessian
+## of the penalised likelihood:
+##
+## V(rho) = f(b(rho); rho) + log|H(rho)|/2,
+##
+## where rho holds the log standard deviations, f is the negative penalised log-likelihood (with
+## the normal densities of the random effects), b(rho) minimises it, and H is its Hessian. V is
+## minimised by quasi-Newton (BFGS) steps with a backtracking line search. The gradient of V is
+## exact, apart from finite differences: it includes the change in the Hessian of the negative
+## log-likelihood as b(rho) changes, from Hessians at nearby values of b, one for each smooth.
+## Leaving that out, as mgcv's Fellner-Schall updates do (Wood and Fasiolo, 2017, Biometrics),
+## can give gradients with the wrong sign for smooths in the models for detection function
+## parameters. The BFGS updates start from an approximate Hessian of V that does leave it out.
+## The standard errors of rho are from the Hessian of V, from differences of its gradient.
+##
+## obj:       A TMB object from MakeADFun(), without random effects, with parameters including
+##            the random effects, u, and their log standard deviations, log_sigma_u.
+## smooth.re: Information about the random effects, from collect.smooth.re().
+## trace:     NULL, or for printing progress, a list with cols, the names of the columns to print
+##            for the parameters, and values, a function of the parameters other than
+##            log_sigma_u and of log_sigma_u, returning the values for those columns.
+##
+## Returns a list with the following:
+##
+## par:       The estimates of all parameters in obj$par, including log_sigma_u.
+## objective: The negative log of the Laplace approximation to the marginal likelihood, in which
+##            only the random effects are integrated out, as TMB would report.
+## H:         The Hessian of the negative penalised log-likelihood with respect to all parameters
+##            but log_sigma_u.
+## gradient:  Its gradient there.
+## log.sd.cov: The approximate covariance matrix of the estimates of log_sigma_u, from the
+##            inverse of the Hessian of V.
+## iterations, convergence, message: As for nlminb().
+fit.penalised <- function(obj, smooth.re, trace = NULL, max.iter = 100, tol = 1e-3,
+                          step.tol = 1e-2, rho.range = c(-15, 15)){
+  i_sd <- names(obj$par) == "log_sigma_u"
+  i_u <- which(names(obj$par)[!i_sd] == "u")
+  n_sd <- sum(i_sd)
+  fac <- factor(smooth.re$re_fac, levels = seq_len(n_sd))
+  n_re <- as.vector(table(fac))
+  full <- obj$par
+  rho_now <- full[i_sd]
+  f <- function(b){
+    full[!i_sd] <- b
+    full[i_sd] <- rho_now
+    obj$fn(full)
+  }
+  g <- function(b){
+    full[!i_sd] <- b
+    full[i_sd] <- rho_now
+    obj$gr(full)[!i_sd]
+  }
+  ## Versions of f and g that print progress, for the fits but not for the Hessians.
+  f_tr <- f
+  g_tr <- g
+  if(!is.null(trace)){
+    tap <- make.buffer.printer(trace.cols = trace$cols, step = "none", show.mgc = TRUE)
+    f_tr <- function(b){
+      v <- f(b)
+      tap$on_fn_evaluation(trace$values(b, rho_now), v, trace$cols)
+      v
+    }
+    g_tr <- function(b){
+      v <- g(b)
+      tap$on_gr_evaluation(trace$values(b, rho_now), v, trace$cols)
+      v
+    }
+    sd_labels <- paste0(smooth.re$sd_par, ": ", smooth.re$sd_labels)
+    ## Summarises the fit printed above, for the given smoothing SDs.
+    note <- function(status, rho, V){
+      cat("-- Fit with smoothing SDs ", paste0(sd_labels, " = ", vapply(exp(rho), format, character(1), digits = 4),
+                                                collapse = ", "),
+          ": criterion ", format(V, digits = 8), ", ", status, " --\n", sep = "")
+      utils::flush.console()
+    }
+    cat("Penalised smooths: fval is the negative penalised log-likelihood for the current smoothing SDs,",
+        "which are updated between fits to minimise the restricted likelihood criterion.\n")
+  }
+  ## The fit for given log standard deviations, rho, from starting values b, using H.inv from a
+  ## nearby fit if available, with the Hessian there and the criterion V.
+  eval.at <- function(rho, b, H.inv = NULL){
+    rho_now <<- rho
+    if(!is.null(trace)) tap$reset()
+    ## From a nearby fit, Newton steps with its Hessian usually converge to a tight tolerance;
+    ## if not, the fit is finished by polishing steps below, with the Hessian here.
+    opt <- if(is.null(H.inv)) NULL else newton.fixed.hessian(b, f_tr, g_tr, H.inv)
+    if(is.null(opt)) opt <- stats::nlminb(b, f_tr, g_tr)
+    polish <- !isTRUE(opt$converged)
+    b <- opt$par
+    objective <- f_tr(b)
+    g_b <- g_tr(b)
+    H <- fd.hessian(b, g, g_b)
+    H_inv <- tryCatch(solve(H), error = function(e) NULL)
+    if(is.null(H_inv)){
+      stop("The Hessian of the penalised log-likelihood is singular; the model may not be identifiable.",
+           call. = FALSE)
+    }
+    if(polish){
+      ## Polish with Newton steps, as nlminb()'s tolerance can leave the random effects slightly
+      ## away from the optimum when they are small, and recompute the Hessian there, as
+      ## differences of log|H| in derivs() need it where the fit ends.
+      b_start <- b
+      for(i in 1:5){
+        b_new <- b - drop(H_inv %*% g_b)
+        f_new <- f_tr(b_new)
+        if(!is.finite(f_new) || f_new > objective) break
+        done <- objective - f_new < 1e-12
+        b <- b_new
+        objective <- f_new
+        if(done) break
+        g_b <- g_tr(b)
+      }
+      if(any(b != b_start)){
+        H <- fd.hessian(b, g)
+        H_inv <- solve(H)
+      }
+    }
+    log_det <- as.numeric(determinant(H, logarithm = TRUE)$modulus)
+    list(rho = rho, b = b, objective = objective, H = H, H_inv = H_inv, log_det = log_det,
+         V = objective + log_det/2)
+  }
+  ## The derivatives of the coefficients and random effects with respect to rho, one column for
+  ## each smooth: H^{-1} times 2 sd^{-2} u for that smooth's random effects.
+  db.drho <- function(cur){
+    s2 <- exp(-2*cur$rho)
+    u <- cur$b[i_u]
+    vapply(seq_len(n_sd), function(k){
+      kk <- fac == k
+      2*s2[k]*drop(cur$H_inv[, i_u[kk], drop = FALSE] %*% u[kk])
+    }, numeric(length(cur$b)))
+  }
+  ## The gradient of V with respect to rho, and an approximation to its Hessian. The gradient is
+  ## the derivative of f, n - sum(u^2)/sd^2 for each smooth, plus half that of log|H|. The
+  ## latter has a part from the penalty, -tr(H^{-1} for the smooth's random effects)/sd^2, and a
+  ## part from the change in the Hessian of the negative log-likelihood as the coefficients and
+  ## random effects change with rho, which is found from the Hessian at nearby values of them.
+  ## The approximate Hessian of V leaves that part out, as do mgcv's Fellner-Schall updates.
+  derivs <- function(cur){
+    rho_now <<- cur$rho
+    rho <- cur$rho
+    u <- cur$b[i_u]
+    B <- cur$H_inv[i_u, i_u, drop = FALSE]
+    s2 <- exp(-2*rho)
+    ss <- as.vector(tapply(u^2, fac, sum))
+    tr <- as.vector(tapply(diag(B), fac, sum))
+    D <- db.drho(cur)
+    grad <- n_re - s2*(ss + tr)
+    for(k in seq_len(n_sd)){
+      v <- D[, k]
+      if(max(abs(v)) == 0) next
+      eps <- 1e-3/max(abs(v))
+      log_det_k <- as.numeric(determinant(fd.hessian(cur$b + eps*v, g), logarithm = TRUE)$modulus)
+      grad[k] <- grad[k] + (log_det_k - cur$log_det)/(2*eps)
+    }
+    hess <- matrix(0, n_sd, n_sd)
+    for(j in seq_len(n_sd)){
+      for(k in seq_len(n_sd)){
+        jj <- fac == j
+        kk <- fac == k
+        B_jk <- B[jj, kk, drop = FALSE]
+        hess[j, k] <- 2*(j == k)*s2[j]*(ss[j] + tr[j]) -
+          s2[j]*s2[k]*(4*sum(u[jj]*(B_jk %*% u[kk])) + 2*sum(B_jk^2))
+      }
+    }
+    list(grad = grad, hess = (hess + t(hess))/2, D = D)
+  }
+  ## The starting matrix for BFGS updates: the approximate Hessian if it is positive definite,
+  ## or else a multiple of the identity, so that the first step is along the gradient. Making an
+  ## indefinite approximation positive definite instead, by changing the signs of eigenvalues,
+  ## can give steps that move some standard deviations the wrong way, as for the gibbon model in
+  ## scr-lgcp-public, where the standard deviation for one smooth was sent towards zero, where V
+  ## is flat.
+  start.B <- function(h){
+    vals <- eigen(h, symmetric = TRUE, only.values = TRUE)$values
+    if(min(vals) > 1e-3*max(abs(vals))) return(h)
+    diag(max(abs(vals), 1e-3), nrow = nrow(h))
+  }
+  cur <- eval.at(rho_now, full[!i_sd])
+  if(!is.null(trace)) note("initial", cur$rho, cur$V)
+  d <- derivs(cur)
+  ## Quasi-Newton (BFGS) steps, starting from the approximate Hessian, with a backtracking line
+  ## search on V.
+  B_k <- start.B(d$hess)
+  converged <- FALSE
+  for(iter in seq_len(max.iter)){
+    rho <- cur$rho
+    grad <- d$grad
+    ## Standard deviations at the bounds that would move further out are left there.
+    at_bound <- (rho <= rho.range[1] & grad > 0) | (rho >= rho.range[2] & grad < 0)
+    free <- !at_bound
+    if(all(abs(grad[free]) < tol*n_re[free])){
+      converged <- TRUE
+      break
+    }
+    step <- numeric(n_sd)
+    step[free] <- -solve(B_k[free, free, drop = FALSE], grad[free])
+    ## Steps of less than step.tol on the log scale make too little difference to be worth a fit.
+    if(max(abs(step)) < step.tol){
+      converged <- TRUE
+      break
+    }
+    if(max(abs(step)) > 2) step <- step*2/max(abs(step))
+    slope <- sum(grad*step)
+    t <- 1
+    accepted <- FALSE
+    for(h in 1:8){
+      rho_new <- pmin(pmax(rho + t*step, rho.range[1]), rho.range[2])
+      ## Start from a prediction of where the coefficients and random effects will be.
+      new <- eval.at(rho_new, cur$b + drop(d$D %*% (rho_new - rho)), cur$H_inv)
+      if(new$V <= cur$V + 1e-4*t*slope + 1e-8){
+        accepted <- TRUE
+        if(!is.null(trace)) note("accepted", new$rho, new$V)
+        break
+      }
+      if(!is.null(trace)) note("rejected as the criterion increased; shortening the step", new$rho, new$V)
+      ## The minimum of the quadratic through V at the start, with the slope there, and V here.
+      t_q <- -slope*t^2/(2*(new$V - cur$V - slope*t))
+      t <- min(max(t_q, 0.1*t), 0.5*t)
+    }
+    if(!accepted){
+      ## No decrease in V along a descent direction, as happens at the minimum, where V is flat
+      ## to within the accuracy of its evaluation.
+      converged <- max(abs(t*step)) < 10*tol
+      break
+    }
+    d_new <- derivs(new)
+    s_k <- new$rho - cur$rho
+    y_k <- d_new$grad - d$grad
+    if(sum(s_k*y_k) > 1e-10){
+      Bs <- drop(B_k %*% s_k)
+      B_k <- B_k - outer(Bs, Bs)/sum(s_k*Bs) + outer(y_k, y_k)/sum(s_k*y_k)
+    }
+    cur <- new
+    d <- d_new
+    if(max(abs(s_k)) < tol){
+      converged <- TRUE
+      break
+    }
+  }
+  if(!is.null(trace)){
+    cat(if(converged) "-- Converged" else "-- Stopped without converging", "; using the last accepted fit --\n", sep = "")
+    cat("-- Fitting at nearby smoothing SDs, for their standard errors --\n")
+    utils::flush.console()
+  }
+  ## The Hessian of V, for standard errors of rho, from differences of its gradient.
+  delta <- 1e-2
+  hess_V <- vapply(seq_len(n_sd), function(k){
+    rho_k <- cur$rho
+    rho_k[k] <- rho_k[k] + delta
+    near <- eval.at(rho_k, cur$b + d$D[, k]*delta, cur$H_inv)
+    (derivs(near)$grad - d$grad)/delta
+  }, numeric(n_sd))
+  hess_V <- (matrix(hess_V, n_sd, n_sd) + t(matrix(hess_V, n_sd, n_sd)))/2
+  rho_now <- cur$rho
+  full[!i_sd] <- cur$b
+  full[i_sd] <- cur$rho
+  H <- cur$H
+  ## The Laplace approximation to the marginal likelihood, with the random effects integrated out,
+  ## from the Hessian with respect to the random effects only.
+  log_det_u <- as.numeric(determinant(H[i_u, i_u, drop = FALSE], logarithm = TRUE)$modulus)
+  objective <- cur$objective + log_det_u/2 - length(i_u)*log(2*pi)/2
+  log_sd_cov <- tryCatch({
+    if(min(eigen(hess_V, symmetric = TRUE, only.values = TRUE)$values) <= 0) stop()
+    solve(hess_V)
+  }, error = function(e) matrix(NA_real_, n_sd, n_sd))
+  list(par = full, objective = objective, H = H, gradient = g(cur$b), log.sd.cov = log_sd_cov,
+       iterations = iter, convergence = if(converged) 0L else 1L,
+       message = if(converged) "converged" else "smoothing parameter iterations did not converge")
+}
+
+## The Hessian of a function from forward differences of its gradient, g, at b, where its value
+## is g.b. The gradient is from automatic differentiation, so it is accurate, and forward
+## differences need half as many evaluations of it as the central differences of optimHess().
+fd.hessian <- function(b, g, g.b = g(b)){
+  h <- 1e-5*pmax(1, abs(b))
+  H <- vapply(seq_along(b), function(i){
+    b_h <- b
+    b_h[i] <- b_h[i] + h[i]
+    (g(b_h) - g.b)/h[i]
+  }, numeric(length(b)))
+  (H + t(H))/2
+}
+
+## Minimises f by Newton steps using a fixed approximation to the inverse of its Hessian, from
+## nearby, with step halving. Returns the best point found, with converged = TRUE if the decrease
+## in f that a further step would give is less than tol, or NULL if no step decreased f.
+##
+## b:     Starting values.
+## f, g:  The function and its gradient.
+## H.inv: An approximation to the inverse of the Hessian of f at its minimum.
+newton.fixed.hessian <- function(b, f, g, H.inv, max.iter = 12, tol = 1e-10){
+  f_b <- f(b)
+  for(i in seq_len(max.iter)){
+    gr <- g(b)
+    step <- -drop(H.inv %*% gr)
+    ## The decrease in f that the step would give for a quadratic f.
+    if(-sum(gr*step)/2 < tol) return(list(par = b, objective = f_b, iterations = i, converged = TRUE))
+    for(h in 0:5){
+      b_new <- b + step/2^h
+      f_new <- f(b_new)
+      if(is.finite(f_new) && f_new <= f_b) break
+    }
+    if(!is.finite(f_new) || f_new > f_b) break
+    b <- b_new
+    f_b <- f_new
+  }
+  if(i == 1) return(NULL)
+  list(par = b, objective = f_b, iterations = i, converged = FALSE)
+}
+
 ## The design matrix columns for one smooth, for new data, as in smooth.design(), but with re_fac
 ## indexing this smooth's standard deviations only.
 ##
@@ -151,7 +468,7 @@ smooth.columns <- function(s, newdata){
 ## term: A smooth's label (e.g., "s(VILLAGE)"), for that smooth alone, a parametric term's label
 ##       (e.g., "factor(session)"), for that term alone, or the name of a covariate (e.g.,
 ##       "VILLAGE"), for all the terms that involve it: smooths, and parametric terms such as
-##       VILLAGE and I(VILLAGE^2).
+##       VILLAGE and I(VILLAGE^2). Spaces are ignored, so "s(x, y)" selects s(x,y).
 ## par:  The parameter.
 ##
 ## Returns a list with the level of the covariates ("mask", or "non_mask" for session- and
@@ -203,15 +520,18 @@ select.effect.terms <- function(info, term, par){
   ## A covariate's name selects all the terms that involve it, so a term's label is only used to
   ## select it if it is not also a covariate's name.
   s_vars <- unlist(lapply(smooths, function(s) s$sm$term))
-  if(term %in% names(smooths)){
-    sel_s <- smooths[term]
+  ## Labels are compared without spaces, so, e.g., "s(x, y)" selects s(x,y).
+  strip <- function(l) gsub("[[:space:]]", "", l)
+  term <- strip(term)
+  if(term %in% strip(names(smooths))){
+    sel_s <- smooths[strip(names(smooths)) == term]
     sel_p <- integer(0)
   } else if(term %in% c(unlist(p_vars), s_vars)){
     sel_s <- Filter(function(s) term %in% s$sm$term, smooths)
     sel_p <- which(vapply(p_vars, function(v) term %in% v, logical(1)))
   } else {
     sel_s <- list()
-    sel_p <- which(p_labels == term)
+    sel_p <- which(strip(p_labels) == term)
   }
   if(length(sel_s) + length(sel_p) == 0) return(NULL)
   if(any(lengths(p_vars[sel_p]) > 1)){
@@ -332,31 +652,45 @@ effect.typical.data <- function(G_param, n){
 ## predictor, from term.effect(). An effect of one numeric covariate is a curve, with a shaded
 ## band (or dashed lines) for a confidence interval. An effect of a categorical covariate is a
 ## point for each level, with error bars for confidence intervals for its difference from the
-## baseline level. An effect of two covariates (e.g., s(x, y)) is a surface over space,
-## optionally followed by a surface of its standard errors. Returns the plotted effects invisibly,
+## baseline level. An effect of two covariates (e.g., s(x, y)), or, with map = TRUE, of one
+## mask-level covariate, is a surface over space (a map), optionally followed by a surface of its
+## standard errors. Returns the plotted effects invisibly,
 ## as a list of data frames from term.effect(), named by term.
 ##
 ## term:      Smooth labels, parametric terms' labels, or covariate names, as for effect.terms();
 ##            by default, the only effect in the model, from effect.candidates().
 ## par:       The parameter.
-## newdata:  For effects of two covariates, a data frame of points at which to show it, with x,
-##            y, and the covariates. By default, the pixels of an x.pixels by y.pixels grid that
-##            are within the masks' buffers of the detectors, including unsuitable habitat (or,
-##            with p.dot.min, that contain detectable mask points), which is only available if
-##            the covariates are x and y.
+## newdata:  For a surface, a data frame of points at which to show it, with x, y, and the
+##            covariates, e.g., for a new region. By default, if the covariates are x and y, the
+##            pixels of an x.pixels by y.pixels grid that are within the masks' buffers of the
+##            detectors, including unsuitable habitat; otherwise (or with p.dot.min), the pixels
+##            that contain (detectable) mask points, with the covariates at those points.
+## map:       Whether to show an effect of one mask-level covariate as a surface over space,
+##            rather than against the covariate. Effects of two covariates are always surfaces.
 ## n:         The number of covariate values at which to estimate an effect of one covariate.
 ## se:        Whether to show a confidence interval for an effect of one covariate (TRUE by
-##            default), or a surface of standard errors for one of two (FALSE by default).
+##            default), or a surface of standard errors for a surface (FALSE by default).
 ## shade:     Whether to show a confidence interval as a shaded band, rather than dashed lines.
 ## level:     The confidence level.
 ## p.dot.min: If provided, only mask points with a detection probability above this, from p.dot(),
 ##            set the range of a covariate, or the grid for a surface.
+## include.unsuitable: Whether to include points in newdata that are in the fit's unsuitable
+##            habitat in surfaces. Points in unsuitable habitat defined by the covariates the
+##            effect depends on are always left out, as their covariate values might not be in
+##            the fitted masks, e.g., a level of a factor that only occurs in unsuitable
+##            habitat. Without newdata, surfaces cover only the masks (or, for effects of x and
+##            y, the pixels near the detectors), so unsuitable habitat is not identified.
+## unsuitable.col: If provided, the colour for points left out as unsuitable habitat, which are
+##            otherwise blank.
+## trap.plot: For surfaces, TRUE to show the detectors of all sessions, FALSE not to, or a list
+##            of arguments for points(), as for draw.traps().
 ## add:       Whether to add a curve, or contours of a surface, to an existing plot.
 ## ask:       Whether to ask before showing each plot after the first.
 ## ...:       Other arguments for plot() or fields::imagePlot(), e.g., xlim, ylim, main, and for
 ##            curves, col, lty and lwd.
 show.effect <- function(fit, term = NULL, par = "D", newdata = NULL, n = 100, se = NULL, shade = TRUE,
-                        level = 0.95, p.dot.min = NULL, add = FALSE, x.pixels = 100,
+                        level = 0.95, p.dot.min = NULL, map = FALSE, include.unsuitable = TRUE,
+                        unsuitable.col = NULL, trap.plot = TRUE, add = FALSE, x.pixels = 100,
                         y.pixels = 100, ask = TRUE, ...){
   if(!(par %in% get.par.extend.name(fit))){
     others <- get.par.extend.name(fit)
@@ -389,7 +723,8 @@ show.effect <- function(fit, term = NULL, par = "D", newdata = NULL, n = 100, se
     et <- effect.terms(fit, term[j], par)
     label <- paste0(par, ": ", et$label)
     plot.args <- list(...)
-    if(!is.null(et$levels)){
+    surface <- length(et$vars) > 1 || map
+    if(!surface && !is.null(et$levels)){
       ## Points with error bars.
       covariate <- et$vars
       eff <- term.effect(fit, term[j], et$levels, par = par)
@@ -418,7 +753,7 @@ show.effect <- function(fit, term = NULL, par = "D", newdata = NULL, n = 100, se
                          length = 0.05, col = col, lwd = lwd)
       }
       graphics::points(x, eff$est, pch = pch, col = col)
-    } else if(length(et$vars) == 1){
+    } else if(!surface){
       ## A curve.
       covariate <- et$vars
       if(!is.null(plot.args$xlim)){
@@ -458,19 +793,31 @@ show.effect <- function(fit, term = NULL, par = "D", newdata = NULL, n = 100, se
     } else {
       ## A surface over space.
       if(et$level != "mask"){
-        stop("Effects of two session- or trap-level covariates are not available.", call. = FALSE)
+        stop("Maps of effects of session- or trap-level covariates are not available.", call. = FALSE)
       }
+      ## Points left out as unsuitable habitat, for unsuitable.col.
+      bad_points <- NULL
       if(!is.null(newdata)){
         points <- as.data.frame(newdata)
         if(!all(c("x", "y") %in% names(points))) stop("'newdata' must include x and y.", call. = FALSE)
-      } else {
-        if(!all(et$vars %in% c("x", "y"))){
-          stop("Provide 'newdata' with ", paste(et$vars, collapse = " and "), " to show the effect of ",
-               et$label, " over space.", call. = FALSE)
+        ## Points in unsuitable habitat are left out as described for include.unsuitable: for
+        ## all of the fit's definitions of unsuitable habitat, or only those that involve the
+        ## covariates the effect depends on. Evaluating these needs their covariates in newdata.
+        unsuitable <- fit$unsuitable
+        if(include.unsuitable){
+          unsuitable <- Filter(function(f) any(all.vars(f[[2]]) %in% et$vars), unsuitable)
         }
+        if(length(unsuitable) > 0){
+          bad <- unsuitable.points(unsuitable, points)
+          bad_points <- points[bad, c("x", "y"), drop = FALSE]
+          points <- points[!bad, , drop = FALSE]
+          if(nrow(points) == 0) stop("All points in 'newdata' are in unsuitable habitat.", call. = FALSE)
+        }
+      } else {
         traps <- lapply(get.trap(fit), as.matrix)
         buffers <- lapply(get.mask(fit), attr, "buffer")
-        if(is.null(p.dot.min) && !any(vapply(buffers, is.null, logical(1)))){
+        if(all(et$vars %in% c("x", "y")) && is.null(p.dot.min) &&
+           !any(vapply(buffers, is.null, logical(1)))){
           ## Pixels within the masks' buffers of the detectors. These include unsuitable
           ## habitat, which is not in the masks, but where the effect is still defined.
           xlim <- range(unlist(mapply(function(tr, b) range(tr[, 1]) + c(-b, b), traps, buffers)))
@@ -484,19 +831,23 @@ show.effect <- function(fit, term = NULL, par = "D", newdata = NULL, n = 100, se
           }
           points <- grid[keep, , drop = FALSE]
         } else {
-          ## Pixels that contain (detectable) mask points.
+          ## Pixels that contain (detectable) mask points, with the covariates at the first such
+          ## point in each, as covariates are only known at mask points.
           gx <- seq(min(mask_data$x), max(mask_data$x), length.out = x.pixels)
           gy <- seq(min(mask_data$y), max(mask_data$y), length.out = y.pixels)
           ix <- findInterval(mask_data$x, c(-Inf, (gx[-1] + gx[-x.pixels])/2, Inf))
           iy <- findInterval(mask_data$y, c(-Inf, (gy[-1] + gy[-y.pixels])/2, Inf))
-          cells <- unique(cbind(ix, iy))
-          points <- data.frame(x = gx[cells[, 1]], y = gy[cells[, 2]])
+          first <- !duplicated(cbind(ix, iy))
+          points <- data.frame(x = gx[ix[first]], y = gy[iy[first]])
+          for(v in setdiff(et$vars, c("x", "y"))) points[[v]] <- mask_data[[v]][first]
         }
       }
       eff <- term.effect(fit, term[j], points, par = par)
-      if(!all(c("x", "y") %in% names(eff))) eff <- cbind(points[, c("x", "y")], eff)
-      ux <- sort(unique(eff$x))
-      uy <- sort(unique(eff$y))
+      xy <- setdiff(c("x", "y"), names(eff))
+      if(length(xy) > 0) eff <- cbind(points[, xy, drop = FALSE], eff)
+      if(is.null(unsuitable.col)) bad_points <- NULL
+      ux <- sort(unique(c(eff$x, bad_points$x)))
+      uy <- sort(unique(c(eff$y, bad_points$y)))
       show.se <- if(is.null(se)) FALSE else se
       surfaces <- if(show.se && !add) c("est", "se") else "est"
       for(k in surfaces){
@@ -523,6 +874,13 @@ show.effect <- function(fit, term = NULL, par = "D", newdata = NULL, n = 100, se
         if(is.null(args$ylab)) args$ylab <- "y"
         if(is.null(args$asp)) args$asp <- 1
         do.call(fields::imagePlot, c(list(x = ux, y = uy, z = z), args))
+        if(NROW(bad_points) > 0){
+          z_bad <- matrix(NA, nrow = length(ux), ncol = length(uy))
+          z_bad[cbind(match(bad_points$x, ux), match(bad_points$y, uy))] <- 1
+          ## Drawn the same way as the surface, e.g., with useRaster.
+          graphics::image(ux, uy, z_bad, col = unsuitable.col, add = TRUE, useRaster = isTRUE(args$useRaster))
+        }
+        draw.traps(do.call(rbind, lapply(get.trap(fit), as.matrix)), trap.plot)
       }
     }
     output[[term[j]]] <- eff
