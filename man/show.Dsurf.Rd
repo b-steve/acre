@@ -20,7 +20,7 @@ show.Dsurf(
   add = FALSE,
   convert.loc2mask = NULL,
   arg.col = 100,
-  trap.plot = NULL,
+  trap.plot = TRUE,
   ...
 )
 }
