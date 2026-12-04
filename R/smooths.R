@@ -27,14 +27,23 @@ smooth.info <- function(G, data, penalise){
   for(j in seq_along(G$smooth)){
     sm <- G$smooth[[j]]
     re <- NULL
+    ## A random effect of one numeric covariate is a single random slope, not one random effect
+    ## for each of its values, which is what is usually meant (e.g., by s(session, bs = "re")).
+    if(inherits(sm, "random.effect") && length(sm$term) == 1 && !is.factor(G$var.summary[[sm$term]])){
+      warning("The random effect ", sm$label, " is of a numeric covariate, so it is a single random slope. ",
+              "For a random effect for each value of ", sm$term, ", use a factor",
+              if(sm$term == "session") ", e.g., a column of 'session.cov' with factor(session)", ".",
+              call. = FALSE)
+    }
     if(penalise && !sm$fixed){
       sm$X <- G$X[, sm$first.para:sm$last.para, drop = FALSE]
       re <- tryCatch(mgcv::smooth2random(sm, "", type = 2),
                      error = function(e) stop("The smooth term ", sm$label, " cannot be penalised: ",
                                               conditionMessage(e), call. = FALSE))
       sm$X <- NULL
+      re <- simple.random.effect(sm, re)
     }
-    smooths[[j]] <- list(sm = sm, re = re)
+    smooths[[j]] <- list(sm = sm, re = re, levels = smooth.factor.levels(sm, G$var.summary))
   }
   list(G_param = G_param, smooths = smooths, var.summary = G$var.summary)
 }
@@ -438,6 +447,8 @@ newton.fixed.hessian <- function(b, f, g, H.inv, max.iter = 12, tol = 1e-10){
 ## newdata: A data frame of covariates.
 smooth.columns <- function(s, newdata){
   sm <- s$sm
+  nd <- smooth.newdata(s, newdata)
+  newdata <- nd$data
   if(is.null(s$re)){
     X <- mgcv::PredictMat(sm, newdata)
     colnames(X) <- paste(sm$label, seq_len(ncol(X)), sep = ".")
@@ -445,6 +456,14 @@ smooth.columns <- function(s, newdata){
                 sd_labels = character(0)))
   }
   r <- smooth2random.predict(sm, s$re, newdata)
+  ## Rows with levels of a random effect's factor that were not in the data used to fit the
+  ## model have no random effect: their random effects are zero, their expected value.
+  if(any(nd$unseen)){
+    r$rand <- lapply(r$rand, function(Z_b){
+      Z_b[nd$unseen, ] <- 0
+      Z_b
+    })
+  }
   X <- r$Xf
   if(ncol(X) > 0) colnames(X) <- paste0(sm$label, ".f", seq_len(ncol(X)))
   Z <- matrix(0, nrow = nrow(X), ncol = 0)
@@ -454,12 +473,104 @@ smooth.columns <- function(s, newdata){
   for(b in seq_len(n_rand)){
     Z_b <- r$rand[[b]]
     sd_label <- if(n_rand == 1) sm$label else paste(sm$label, b, sep = ".")
-    colnames(Z_b) <- paste0(sd_label, ".r", seq_len(ncol(Z_b)))
+    ## The random effects of a factor are named by its levels (e.g., "s(site).A").
+    z_names <- random.effect.names(s, ncol(Z_b))
+    colnames(Z_b) <- if(is.null(z_names)) paste0(sd_label, ".r", seq_len(ncol(Z_b))) else paste0(sd_label, ".", z_names)
     Z <- cbind(Z, Z_b)
     sd_labels <- c(sd_labels, sd_label)
     re_fac <- c(re_fac, rep(length(sd_labels), ncol(Z_b)))
   }
   list(X = X, Z = Z, re_fac = re_fac, sd_labels = sd_labels)
+}
+
+## Simple random effects (bs = "re", e.g., s(site, bs = "re") for a random intercept for each
+## level of site, or s(site, z, bs = "re") for random slopes) have a penalty proportional to the
+## identity, so each coefficient is already an independent normal random effect. smooth2random()
+## still rotates the columns, by eigenvectors of the penalty, which for the identity are arbitrary
+## (in practice, the columns are reversed), and rescales them, so a random effect is not that of
+## one level. This undoes both: each random effect is the coefficient of one column of mgcv's
+## design matrix, e.g., the effect of one level, and its standard deviation is on that scale.
+## Other smooths are returned unchanged.
+##
+## sm: A smooth object.
+## re: The result of mgcv::smooth2random(sm, ..., type = 2).
+simple.random.effect <- function(sm, re){
+  if(!inherits(sm, "random.effect") || length(sm$S) != 1 || sm$null.space.dim != 0) return(re)
+  S <- sm$S[[1]]
+  p <- ncol(S)
+  if(max(abs(S - diag(S[1, 1], p))) > 1e-8*S[1, 1]) return(re)
+  re$trans.U <- NULL
+  re$trans.D <- rep(1, p)
+  re$pen.ind <- rep(1, p)
+  re$rind <- seq_len(p)
+  re
+}
+
+## Names for the random effects of a simple random effect (see simple.random.effect()) of one
+## factor: the factor's levels, which label its design matrix's columns. NULL otherwise.
+random.effect.names <- function(s, n){
+  levs <- s$levels[intersect(s$sm$term, names(s$levels))]
+  ## Fits from earlier versions of the package have the columns rotated by smooth2random().
+  if(!is.null(s$re$trans.U)) return(NULL)
+  if(!inherits(s$sm, "random.effect") || length(levs) != 1 || length(levs[[1]]) != n) return(NULL)
+  levs[[1]]
+}
+
+## Converts character covariates in the smooth terms of a formula (their covariates and any 'by'
+## variables) to factors, as mgcv needs for some smooths, e.g., random effects (bs = "re").
+## Categorical covariates are stored as character vectors (e.g., mask-level covariates, which are
+## characters when interpolated), and parametric terms are left to treat them as they do.
+smooth.factors <- function(formula, data){
+  specs <- mgcv::interpret.gam(formula)$smooth.spec
+  vars <- unique(unlist(lapply(specs, function(sp) c(sp$term, sp$by))))
+  for(v in intersect(vars, names(data))){
+    if(is.character(data[[v]])) data[[v]] <- factor(data[[v]])
+  }
+  data
+}
+
+## The levels of the factors that a smooth depends on (its covariates and any 'by' variable), from
+## the summary of the data used to set up the model, as a named list; empty if there are none.
+smooth.factor.levels <- function(sm, var.summary){
+  vars <- intersect(c(sm$term, sm$by), names(var.summary))
+  vars <- vars[vapply(var.summary[vars], is.factor, logical(1))]
+  stats::setNames(lapply(var.summary[vars], levels), vars)
+}
+
+## New data for a smooth's design matrix. mgcv::PredictMat() needs each factor to have the levels
+## it had in the data used to fit the model (for random effects, bs = "re", it fails otherwise),
+## so factors and character vectors are converted to factors with those levels.
+##
+## Levels that were not in the data used to fit the model are only allowed for the factors of
+## penalised random effects (bs = "re"), whose random effects for those levels are zero: rows
+## with them are flagged as unseen, and set to the first level so the design matrix can be built.
+##
+## s:       A component of the smooths element of a smooth.info() object.
+## newdata: A data frame of covariates.
+##
+## Returns a list with the data, and unseen, a logical vector with an element for each row.
+smooth.newdata <- function(s, newdata){
+  unseen <- rep(FALSE, nrow(newdata))
+  ## Fits from earlier versions of the package do not record the levels.
+  levs <- s$levels
+  if(is.null(levs)) return(list(data = newdata, unseen = unseen))
+  random <- inherits(s$sm, "random.effect") && !is.null(s$re)
+  for(v in names(levs)){
+    if(!(v %in% names(newdata))) next
+    x <- as.character(newdata[[v]])
+    new <- !is.na(x) & !(x %in% levs[[v]])
+    if(any(new)){
+      if(!random){
+        stop("The smooth term ", s$sm$label, " cannot be evaluated at levels of ", v,
+             " that were not in the data used to fit the model (",
+             paste(unique(x[new]), collapse = ", "), ").", call. = FALSE)
+      }
+      unseen <- unseen | new
+      x[new] <- levs[[v]][1]
+    }
+    newdata[[v]] <- factor(x, levels = levs[[v]])
+  }
+  list(data = newdata, unseen = unseen)
 }
 
 ## The terms in the model for a parameter whose effect is plotted by plot(fit, type = "effect").
@@ -558,6 +669,16 @@ select.effect.terms <- function(info, term, par){
            " must be shown on its own; select it with 'term'.", call. = FALSE)
     }
     levels <- if(is.factor(G$var.summary[[vars]])) levels(G$var.summary[[vars]]) else numeric.factor.levels(G, vars)
+  }
+  ## A random effect of a factor (e.g., s(site, bs = "re")) is shown like a categorical covariate,
+  ## but its effect at each level is that level's random effect, not a difference from a baseline.
+  factor_smooth <- vapply(sel_s, function(s) any(s$sm$term %in% names(s$levels)), logical(1))
+  if(any(factor_smooth)){
+    if(length(sel_p) + length(sel_s) > 1 || length(vars) > 1){
+      stop("The effect of the smooth term ", names(sel_s)[factor_smooth][1], " of a factor in the model for ", par,
+           " must be shown on its own; select it with 'term'.", call. = FALSE)
+    }
+    levels <- sel_s[[1]]$levels[[vars]]
   }
   list(smooths = sel_s, cols = colnames(G$X)[G$assign %in% sel_p], vars = vars,
        label = paste(c(p_labels[sel_p], names(sel_s)), collapse = " + "), G_param = G,

@@ -573,6 +573,7 @@ par.extend.fun <- function(par.extend, data.full, data.traps, data.mask, animal.
         
         tem.data <- data.par.non.mask
         tem.data[['gam.resp']] <- 1
+        tem.data <- smooth.factors(foo_full, tem.data)
         
         
         tem_model <- mgcv::gam(foo_full, data = tem.data, fit = FALSE)
@@ -654,6 +655,7 @@ par.extend.fun <- function(par.extend, data.full, data.traps, data.mask, animal.
         tem.data <- data.par.mask[order(data.par.mask$session, data.par.mask$mask), , drop = FALSE]
         rownames(tem.data) <- NULL
         tem.data[['gam.resp']] <- 1
+        tem.data <- smooth.factors(foo_mask, tem.data)
         
         
         tem_model <- mgcv::gam(foo_mask, data = tem.data, fit = FALSE)
@@ -672,7 +674,8 @@ par.extend.fun <- function(par.extend, data.full, data.traps, data.mask, animal.
         n_col_rand <- ncol(tem$Z)
         n_col_mask <- ncol(design.matrix) + n_col_rand
         design.matrix <- as.data.frame(design.matrix, stringsAsFactors = FALSE)
-        colnames(design.matrix) <- paste(i, "_", colnames(design.matrix), sep = " ")
+        ## There may be no fixed columns, e.g., for a model with only random effects, s(f, bs = "re").
+        if(ncol(design.matrix) > 0) colnames(design.matrix) <- paste(i, "_", colnames(design.matrix), sep = " ")
         if(n_col_rand > 0) colnames(design.matrix.rand) <- paste(i, "_", colnames(design.matrix.rand), sep = " ")
         
         ## Standardise the design matrix if is.scale.

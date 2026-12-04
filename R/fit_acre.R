@@ -283,6 +283,35 @@ read.acre <- function(captures, traps, mask = NULL,
 #'
 #' (Still to write)
 #'
+#' @section Random effects:
+#'
+#' Random effects are smooth terms with `bs = "re"`, as in
+#' [mgcv::gam()], and can be used in the model for any parameter. For
+#' a factor `f`, `s(f, bs = "re")` gives a random intercept for each
+#' level of `f`, and `s(f, z, bs = "re")` gives a random slope in the
+#' numeric covariate `z` for each level of `f`. Random effects are
+#' independent and normally distributed with mean zero, and their
+#' standard deviation is estimated, like the smoothing parameter of a
+#' penalised smooth.
+#'
+#' The factor can be a session covariate (e.g., a site or year that
+#' sessions share, given in `session.cov` of [read.acre()]), a trap
+#' covariate, or a mask-level covariate (e.g., a habitat patch). A
+#' random effect for each session needs a factor column in
+#' `session.cov`, such as `session.cov = data.frame(session = 1:10,
+#' fsession = factor(1:10))` with `s(fsession, bs = "re")`: as
+#' `session` is numeric, `s(session, bs = "re")` is a single random
+#' slope.
+#'
+#' The estimated standard deviations are in the `smooth` component of
+#' the fitted model, and the predicted random effects, named by level
+#' (e.g., `s(site).A`), are in its `re` component. Predictions for
+#' levels that were not in the data used to fit the model have a
+#' random effect of zero, so they are for an average level, and their
+#' standard errors do not include the variation between levels. Use
+#' `plot(fit, type = "effect", term = "site")` to show the predicted
+#' random effects.
+#'
 #' @section Parameter names:
 #'
 #' Parameters fall into three groups:
