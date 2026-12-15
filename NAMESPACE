@@ -9,6 +9,7 @@ S3method(logLik,acre)
 S3method(plot,acre)
 S3method(plot,acre.data)
 S3method(predict,acre)
+S3method(predict,acre.twostage)
 S3method(predict,acreboot)
 S3method(print,acre)
 S3method(print,coef.acre)
@@ -24,6 +25,7 @@ export(boot.acre)
 export(create.mask)
 export(esa)
 export(fit.acre)
+export(fit.density)
 export(location.density)
 export(mask.density)
 export(p.dot)
@@ -34,6 +36,10 @@ export(sim.study)
 export(stdEr)
 import(Rcpp)
 import(testthat)
+importFrom(glmmTMB,
+  glmmTMB,
+  put_cor
+)
 importFrom(graphics,
   abline,
   arrows,
@@ -54,12 +60,15 @@ importFrom(graphics,
   title
 )
 importFrom(methods,is)
+importFrom(mgcv,gam)
+importFrom(numDeriv,grad)
 importFrom(stats,
   aggregate,
   coef,
   complete.cases,
   confint,
   cor,
+  cov2cor,
   dgamma,
   dist,
   dnorm,
@@ -76,6 +85,7 @@ importFrom(stats,
   sd,
   setNames,
   sigma,
+  update,
   vcov
 )
 importFrom(utils,

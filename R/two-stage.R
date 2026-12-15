@@ -21,7 +21,7 @@
 #' @param ... Further arguments to be passed to [`glmmTMB::glmmTMB()`] or [`mgcv::gam()`].
 #'
 #' @export
-fit.density <- function(fit, formula, session.df = NULL, family = "poisson", REML = TRUE, method = "glmmTMB", ...){
+fit.twostage <- function(fit, formula, session.df = NULL, family = "poisson", REML = TRUE, method = "glmmTMB", ...){
   ## Extracting required objects from an acre model fit.
   if(class(fit) %in% c("acre_tmb", "acre")){
     ## Number of sessions.
@@ -91,7 +91,7 @@ fit.density <- function(fit, formula, session.df = NULL, family = "poisson", REM
       ## Throw a warning and overwrite if there is a clash.
       for (i in names(orig.session.df)[same.cov.names]){
         if (any(!(orig.session.df[i] == session.df[i]))){
-          warning(paste0("The covariate '", i, "' was provided to both first- and second-stage models, but they do not match. The covariate provided to the second-stage model, 'fit.density()', is being used."))
+          warning(paste0("The covariate '", i, "' was provided to both first- and second-stage models, but they do not match. The covariate provided to the second-stage model, 'fit.twostage()', is being used."))
           orig.session.df[i] <- session.df[i]
         }
       }
@@ -184,7 +184,7 @@ fit.density <- function(fit, formula, session.df = NULL, family = "poisson", REM
 #' for new sessions not present in the initial data set.
 #'
 #' @param object An object of class `dscr`, returned by
-#'   [`fit.density()`].
+#'   [`fit.twostage()`].
 #' @param newdata An optional data frame with covariate values of
 #'   sessions to predict for. If `NULL`, predictions will be returned
 #'   for the sessions used to fit the model.
