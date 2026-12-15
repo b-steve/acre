@@ -762,7 +762,7 @@ par.extend.fun <- function(par.extend, data.full, data.traps, data.mask, animal.
       stopifnot(link[[j]] %in% c('log', 'logit', 'identity'))
       
       ## Currently we only support the log function as the link function for density
-      ## because of the function delta.for.pred() in the file "support_functions.R".
+      ## because of the function delta.for.pred() in the file "support-functions.R".
       if(i == 'D') stopifnot(link[[i]] == 'log')
       
       df.par[j, 'link'] <- link[[i]]

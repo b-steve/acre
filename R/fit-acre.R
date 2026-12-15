@@ -210,7 +210,7 @@ read.acre <- function(captures, traps, mask = NULL,
   mask.cov <- NULL
   if(!is.null(mask)){
     mask <- df.to.list(mask, n.sessions)
-    ## Covariates attached to the mask, as columns other than x and y; see R/mask_covariates.R.
+    ## Covariates attached to the mask, as columns other than x and y; see R/mask-covariates.R.
     tem <- split.mask.cov(mask)
     mask <- tem$mask
     mask.cov <- tem$cov
@@ -444,7 +444,7 @@ fit.acre <- function(data, model = NULL, detfn = NULL, ss.opts = NULL,
 
   mask.cov <- NULL
   if(!is.null(mask)){
-    ## Covariates attached to the mask, as columns other than x and y; see R/mask_covariates.R.
+    ## Covariates attached to the mask, as columns other than x and y; see R/mask-covariates.R.
     tem <- split.mask.cov(df.to.list(mask, length(dat$traps)))
     mask <- tem$mask
     mask.cov <- tem$cov
