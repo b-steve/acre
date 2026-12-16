@@ -10,7 +10,7 @@ fit.twostage(
   session.df = NULL,
   family = "poisson",
   REML = TRUE,
-  method = "glmmTMB",
+  engine = c("glmmTMB", "mgcv"),
   ...
 )
 }
@@ -19,23 +19,34 @@ fit.twostage(
 \code{\link[=fit.acre]{fit.acre()}} or \code{\link[secr:secr.fit]{secr::secr.fit()}}.}
 
 \item{formula}{A formula for the density model using variables in
-\code{session.df}. See 'Details' for allowable terms.}
+\code{session.df}. The variable \code{session} is reserved for the session
+index (an integer), so \code{~ session} gives a linear trend across
+sessions and \code{~ factor(session)} gives each session its own
+level. See 'Details' for allowable terms.}
 
 \item{session.df}{An optional data frame with a row for each
 session, containing session-level covariate data, over and above
 that provided to \code{\link[=fit.acre]{fit.acre()}} or \code{\link[secr:secr.fit]{secr::secr.fit()}}
-when creating \code{fit}.}
+when creating \code{fit}. If it contains a column \code{session}, it must
+be the session index, taking values 1, 2, and so on.}
 
 \item{family}{Passed to the \code{family} argument of the model-fitting
 function, either \code{\link[glmmTMB:glmmTMB]{glmmTMB::glmmTMB()}} or \code{\link[mgcv:gam]{mgcv::gam()}}.}
 
 \item{REML}{Logical. If \code{TRUE}, then restricted maximum likelihood
 is used to fit the model. If \code{FALSE} then maximum likelihood is
-used when \verb{method = "glmmTMB}, or generalised crossvalidation is used when \code{method = "mgcv"}.}
+used when \code{engine = "glmmTMB"}, or \code{method = "GCV.Cp"} is used
+when \code{engine = "mgcv"} (generalised crossvalidation, or UBRE for
+families with known scale, such as Poisson). When \code{engine = "mgcv"}, a \code{method} argument passed through \code{...} takes
+precedence over \code{REML}.}
 
-\item{method}{The package used to fit the model, either \code{"glmmTMB"} or \code{"mgcv"}.}
+\item{engine}{The package used to fit the model, either \code{"glmmTMB"}
+or \code{"mgcv"}.}
 
-\item{...}{Further arguments to be passed to \code{\link[glmmTMB:glmmTMB]{glmmTMB::glmmTMB()}} or \code{\link[mgcv:gam]{mgcv::gam()}}.}
+\item{...}{Further arguments to be passed to \code{\link[glmmTMB:glmmTMB]{glmmTMB::glmmTMB()}}
+or \code{\link[mgcv:gam]{mgcv::gam()}}. For example, \code{method} can be passed to
+\code{\link[mgcv:gam]{mgcv::gam()}} to choose the smoothing parameter estimation
+method.}
 }
 \description{
 Fits a model to estimate variation in density over space and time,

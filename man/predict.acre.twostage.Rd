@@ -7,14 +7,18 @@
 \method{predict}{acre.twostage}(object, newdata = NULL, ...)
 }
 \arguments{
-\item{object}{An object of class \code{dscr}, returned by
+\item{object}{An object of class \code{acre.twostage}, returned by
 \code{\link[=fit.twostage]{fit.twostage()}}.}
 
 \item{newdata}{An optional data frame with covariate values of
 sessions to predict for. If \code{NULL}, predictions will be returned
 for the sessions used to fit the model.}
 
-\item{...}{For S3 compatibility.}
+\item{...}{Further arguments passed to the prediction method of the
+package used to fit the model: \code{\link[mgcv:predict.gam]{mgcv::predict.gam()}} if
+\code{engine = "mgcv"}, or \code{\link[glmmTMB:predict.glmmTMB]{glmmTMB::predict.glmmTMB()}} if \code{engine = "glmmTMB"}. For example, \code{type = "response"} returns predicted
+density rather than log density, and \code{se.fit = TRUE} also returns
+standard errors.}
 }
 \description{
 Predicts population density values based on covariates, including
