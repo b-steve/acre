@@ -182,14 +182,21 @@ fit.twostage <- function(fit, formula, session.df = NULL, family = "poisson", RE
     fit.gam <- function(..., method = if (REML) "REML" else "GCV.Cp"){
       gam(..., method = method)
     }
-    ## Fitting the second-stage model with variance propagation.
+    ## Fitting the second-stage model with variance propagation. The
+    ## smoothing parameter for the variance-propagation penalty is
+    ## fixed at 1, so that the penalty is exactly the inverse of the
+    ## first-stage variance-covariance matrix; otherwise gam()
+    ## estimates it.
     fit.varprop <- fit.gam(
       formula = full.formula,
-      paraPen = list(XX = list(hess.theta)),
+      paraPen = list(XX = list(hess.theta, sp = 1)),
       family  = family,
       data    = df,
       ...)
   }
+  ## Keeping the session-level covariate data, for predictions at the
+  ## sessions used to fit the model.
+  fit.varprop$session.df <- full.session.df
   class(fit.varprop) <- c("acre.twostage", class(fit.varprop))
   fit.varprop
 }
@@ -199,36 +206,49 @@ fit.twostage <- function(fit, formula, session.df = NULL, family = "poisson", RE
 #' Predicts population density values based on covariates, including
 #' for new sessions not present in the initial data set.
 #'
-#' @param object An object of class `dscr`, returned by
+#' @param object An object of class `acre.twostage`, returned by
 #'   [`fit.twostage()`].
 #' @param newdata An optional data frame with covariate values of
 #'   sessions to predict for. If `NULL`, predictions will be returned
 #'   for the sessions used to fit the model.
-#' @param ... For S3 compatibility.
-#' 
+#' @param ... Further arguments passed to the prediction method of the
+#'   package used to fit the model: [`mgcv::predict.gam()`] if
+#'   `engine = "mgcv"`, or [`glmmTMB::predict.glmmTMB()`] if `engine =
+#'   "glmmTMB"`. For example, `type = "response"` returns predicted
+#'   density rather than log density, and `se.fit = TRUE` also returns
+#'   standard errors.
+#'
 #' @export
 predict.acre.twostage <- function(object, newdata = NULL, ...){
-  ## Stripping off the dscr class to access the prediction method from
-  ## the package used to fit the model.
+  ## Stripping off the acre.twostage class to access the prediction
+  ## method from the package used to fit the model.
   fit.noclass <- object
   class(fit.noclass) <- class(fit.noclass)[-1]
-  ## Adding the variance propagation terms into the data frame.
-  if (!is.null(newdata)){
-    if (class(fit.noclass)[1] == "glmmTMB"){
-      orig.frame <- fit.noclass$frame
-      n.Xcols <- sum(startsWith(colnames(orig.frame), "X"))
-      X.df <- data.frame(matrix(0, nrow = nrow(newdata), ncol = n.Xcols))
-      full.newdata <- cbind(newdata, X.df, dummy = rep(1, nrow(newdata)),
-                            full.offset = rep(0, nrow(newdata)))
-      pred <- predict(fit.noclass, newdata = full.newdata, ...)
-    } else {
-      stop("Not yet implemented.")
-    }
-  } else {
-    stop("Not yet implemented")
-    ## Don't think this works properly.
-    #pred <- predict(fit.noclass, ...)
+  ## By default, predicting for the sessions used to fit the model.
+  if (is.null(newdata)){
+    newdata <- object$session.df
   }
+  n.new <- nrow(newdata)
+  ## Adding the variance propagation terms into the data frame. These
+  ## are set to zero, along with the offset, so that predictions are
+  ## of density, rather than expected numbers of detections.
+  if (inherits(fit.noclass, "glmmTMB")){
+    orig.frame <- fit.noclass$frame
+    n.Xcols <- sum(startsWith(colnames(orig.frame), "X"))
+    X.df <- data.frame(matrix(0, nrow = n.new, ncol = n.Xcols))
+    full.newdata <- cbind(newdata, X.df, dummy = rep(1, n.new),
+                          full.offset = rep(0, n.new))
+  } else if (inherits(fit.noclass, "gam")){
+    ## The variance propagation terms enter the gam() model as a
+    ## single matrix covariate, 'XX'.
+    n.Xcols <- ncol(fit.noclass$model$XX)
+    full.newdata <- newdata
+    full.newdata$XX <- matrix(0, nrow = n.new, ncol = n.Xcols)
+    full.newdata$full.offset <- rep(0, n.new)
+  } else {
+    stop("Prediction is not implemented for models of class '", class(fit.noclass)[1], "'.")
+  }
+  pred <- predict(fit.noclass, newdata = full.newdata, ...)
   pred
 }
 
