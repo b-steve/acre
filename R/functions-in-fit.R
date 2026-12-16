@@ -1157,6 +1157,7 @@ param.detfn.fun <- function(animal.model, sv, fix, bounds, name.extend.par, detf
                                               detfn = detfn, dims = dims, animal.model = animal.model,
                                               survey.length = survey.length, param.og = param.og,
                                               sv = sv))
+          check.default.sv(i, sv[[i]])
           
           ## Since bounds are provided, we need the default start value to lie within them;
           ## if the default start value is outside the specified bounds, re-assign the start value.
@@ -1197,6 +1198,7 @@ param.detfn.fun <- function(animal.model, sv, fix, bounds, name.extend.par, detf
                                               detfn = detfn, dims = dims, animal.model = animal.model,
                                               survey.length = survey.length, param.og = param.og,
                                               sv = sv))
+          check.default.sv(i, sv[[i]])
           
         }
       }
@@ -1847,8 +1849,9 @@ make.buffer.printer <- function(trace.cols,
       ## between them is negligible.
       same <- length(st$buf_fn_par) == length(st$buf_gr_par) &&
         max(abs(st$buf_fn_par - st$buf_gr_par)) <= mgc.tol
-      ## If they are different, again do nothing.
-      if (!same) return(invisible())
+      ## If they are different, again do nothing. `same` is NA if either
+      ## buffer has non-finite values; treat that as not matching.
+      if (!isTRUE(same)) return(invisible())
     }
     
     ## Retrieve the current function value (negative log-likelihood).

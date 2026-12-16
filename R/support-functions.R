@@ -408,6 +408,18 @@ param.range.validate <- function(param, value){
 }
 
 
+## Stops with an informative error if a default start value could not be computed
+## (e.g., it is NaN, NA or infinite), rather than letting the optimiser start from
+## a non-finite value.
+check.default.sv <- function(param, value){
+  if(length(value) == 0 || !all(is.finite(value))){
+    stop(paste0("unable to compute a default start value for parameter '", param,
+                "' (got ", paste(format(value), collapse = ", "), "); please provide ",
+                "one using the 'sv' component of 'optim.opts'."), call. = FALSE)
+  }
+  invisible(TRUE)
+}
+
 ## Default start values; this part needs a careful reading of the original function.
 
 default.sv <- function(param, info){
@@ -447,8 +459,12 @@ default.sv <- function(param, info){
         rc.dists <- distances(trap.locs[rows, , drop = FALSE], trap.locs[rows, , drop = FALSE])
         c(mean(rc.dists[rc.dists > 0]), length(rc.dists[rc.dists > 0]))
       }, numeric(2))
+      ## Calls detected only by detectors that share a location have no positive
+      ## distances, so their mean is NaN (with a weight of zero); they carry no
+      ## information about sigma, so drop them.
+      mean.dists <- mean.dists[, mean.dists[2, ] > 0, drop = FALSE]
 
-      if(length(rows.by.call) > 0){
+      if(ncol(mean.dists) > 0){
         out <- sum(mean.dists[1, ] * mean.dists[2, ])/sum(mean.dists[2, ])
       } else {
         out <- easy.out
