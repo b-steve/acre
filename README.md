@@ -24,5 +24,5 @@ If you want to use a completed package that is no longer under active developmen
 
 ## Contact
 
-Ben Stevenson, ben.stevenson[at]auckland.ac.nz
+Ben Stevenson, ben.stevenson[at]st-andrews.ac.uk
 
