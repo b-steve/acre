@@ -6,22 +6,34 @@
 #' @param fit A conditional-likelihood SCR model fitted with either
 #'   [`acre::fit.acre()`] or [`secr::secr.fit()`].
 #' @param formula A formula for the density model using variables in
-#'   `session.df`. See 'Details' for allowable terms.
+#'   `session.df`. The variable `session` is reserved for the session
+#'   index (an integer), so `~ session` gives a linear trend across
+#'   sessions and `~ factor(session)` gives each session its own
+#'   level. See 'Details' for allowable terms.
 #' @param session.df An optional data frame with a row for each
 #'   session, containing session-level covariate data, over and above
 #'   that provided to [`acre::fit.acre()`] or [`secr::secr.fit()`]
-#'   when creating `fit`.
+#'   when creating `fit`. If it contains a column `session`, it must
+#'   be the session index, taking values 1, 2, and so on.
 #' @param family Passed to the `family` argument of the model-fitting
 #'   function, either [`glmmTMB::glmmTMB()`] or [`mgcv::gam()`].
 #' @param REML Logical. If `TRUE`, then restricted maximum likelihood
 #'   is used to fit the model. If `FALSE` then maximum likelihood is
-#'   used when `method =
-#'   "glmmTMB`, or generalised crossvalidation is used when `method = "mgcv"`.
-#' @param method The package used to fit the model, either `"glmmTMB"` or `"mgcv"`.
-#' @param ... Further arguments to be passed to [`glmmTMB::glmmTMB()`] or [`mgcv::gam()`].
+#'   used when `engine = "glmmTMB"`, or `method = "GCV.Cp"` is used
+#'   when `engine = "mgcv"` (generalised crossvalidation, or UBRE for
+#'   families with known scale, such as Poisson). When `engine =
+#'   "mgcv"`, a `method` argument passed through `...` takes
+#'   precedence over `REML`.
+#' @param engine The package used to fit the model, either `"glmmTMB"`
+#'   or `"mgcv"`.
+#' @param ... Further arguments to be passed to [`glmmTMB::glmmTMB()`]
+#'   or [`mgcv::gam()`]. For example, `method` can be passed to
+#'   [`mgcv::gam()`] to choose the smoothing parameter estimation
+#'   method.
 #'
 #' @export
-fit.twostage <- function(fit, formula, session.df = NULL, family = "poisson", REML = TRUE, method = "glmmTMB", ...){
+fit.twostage <- function(fit, formula, session.df = NULL, family = "poisson", REML = TRUE, engine = c("glmmTMB", "mgcv"), ...){
+  engine <- match.arg(engine)
   ## Extracting required objects from an acre model fit.
   if(class(fit) %in% c("acre_tmb", "acre")){
     ## Number of sessions.
@@ -73,8 +85,7 @@ fit.twostage <- function(fit, formula, session.df = NULL, family = "poisson", RE
   ## Adding new session covariate data to the old one.
   if (is.null(orig.session.df)){
     if (is.null(session.df)){
-      full.session.df <- data.frame(session = 1:n.sessions,
-                                    session.fac = factor(1:n.sessions, levels = 1:n.sessions))
+      full.session.df <- data.frame(session = 1:n.sessions)
     } else {
       ## If no covariate data was provided to first-stage model, then
       ## we only have the data provided at the second stage.
@@ -101,13 +112,16 @@ fit.twostage <- function(fit, formula, session.df = NULL, family = "poisson", RE
       full.session.df <- data.frame(orig.session.df, new.covs)
     }
   }
-  ## After all that, we create variables 'session' and 'session.fac',
-  ## if they don't exist.
-  if (!any(names(full.session.df) == "session")){
+  ## After all that, we make sure the reserved variable 'session' is
+  ## the numeric session index, as in fit.acre(). Use
+  ## factor(session) in the formula for a separate level per session.
+  if (any(names(full.session.df) == "session")){
+    if (!is.numeric(full.session.df$session) ||
+        !isTRUE(all(full.session.df$session == 1:n.sessions))){
+      stop("The variable 'session' is reserved for the session index, and must take the values 1, 2, ..., up to the number of sessions, in order.")
+    }
+  } else {
     full.session.df$session <- 1:n.sessions
-  }
-  if (!any(names(full.session.df) == "session.fac")){
-    full.session.df$session.fac <- factor(1:n.sessions, levels = 1:n.sessions)
   }
   ## Log ESAs.
   log.esa <- log(esa)
@@ -116,7 +130,7 @@ fit.twostage <- function(fit, formula, session.df = NULL, family = "poisson", RE
   ## Offset.
   full.offset <- log.esa + log.sl
   ## Second-stage model via glmmTMB.
-  if(method == "glmmTMB"){
+  if(engine == "glmmTMB"){
     ## Sorting out variance-covariance matrix for the random effects.
     v.log.sd <- log(sqrt(diag(v.theta)))
     v.cor <- cov2cor(v.theta)[lower.tri(v.theta)]
@@ -130,8 +144,6 @@ fit.twostage <- function(fit, formula, session.df = NULL, family = "poisson", RE
     ## Data frame including n, covariates, and variance-propagation
     ## variables.
     df <- data.frame(n = n, full.session.df, Z, dummy = factor(1))
-    ## Naming data frame columns correctly.
-    n.covs <- sum(!colnames(full.session.df) %in% c("session", "session.fac"))
     ## Sorting out fixed variance-covariance parameters and the map
     ## object, which varies depending on whether or not we have
     ## further random effects.
@@ -156,7 +168,7 @@ fit.twostage <- function(fit, formula, session.df = NULL, family = "poisson", RE
     )
   }
   ## Second-stage model via mgcv.
-  if(method == "mgcv"){
+  if(engine == "mgcv"){
     ## Data frame including n, covariates, and variance-propagation
     ## variables.
     df <- data.frame(n = n, full.session.df, full.offset = full.offset)
@@ -165,13 +177,17 @@ fit.twostage <- function(fit, formula, session.df = NULL, family = "poisson", RE
     hess.theta <- solve(v.theta)
     ## Updating formula to include the variance-propagation terms.
     full.formula <- update(formula, n ~ . + offset(full.offset) + XX)
+    ## Wrapper so that a 'method' argument in '...' is passed to
+    ## gam(), with the default set by 'REML'.
+    fit.gam <- function(..., method = if (REML) "REML" else "GCV.Cp"){
+      gam(..., method = method)
+    }
     ## Fitting the second-stage model with variance propagation.
-    fit.varprop <- gam(
+    fit.varprop <- fit.gam(
       formula = full.formula,
       paraPen = list(XX = list(hess.theta)),
       family  = family,
       data    = df,
-      method  = ifelse(REML, "REML", "GCV.Cp"),
       ...)
   }
   class(fit.varprop) <- c("acre.twostage", class(fit.varprop))
