@@ -285,10 +285,11 @@ fit.twostage <- function(fit, formula, session.df = NULL, growth = FALSE, family
 #' Predicts population density values based on covariates, including
 #' for new sessions not present in the initial data set. For a model
 #' fitted with `growth = TRUE`, also predicts growth rates between
-#' sessions.
+#' sessions. The output takes the same form as that of
+#' [`predict.acre()`].
 #'
 #' For a model fitted with `growth = TRUE`, density is only defined at
-#' sessions, so with `par = "D"` the variable `session` in `newdata`
+#' sessions, so to predict density the variable `session` in `newdata`
 #' must be a whole number. The density of session \eqn{s} depends on
 #' the growth rates of all sessions up to \eqn{s}: those for sessions
 #' used to fit the model use the covariates used to fit the model, and
@@ -296,11 +297,17 @@ fit.twostage <- function(fit, formula, session.df = NULL, growth = FALSE, family
 #' must then have a row for every session up to the last one
 #' requested. The covariates in each row of `newdata` are used for the
 #' growth rate into that row's session. The growth rate \eqn{\lambda_t
-#' = D_t / D_{t - 1}}, predicted with `par = "lambda"`, is a function
-#' of the covariates, so it can be predicted at any value of `session`
-#' allowed by `formula`. For example, for `formula = ~ s(session)`,
-#' predictions at non-integer values of `session` trace out the fitted
-#' smooth.
+#' = D_t / D_{t - 1}} is a function of the covariates, so it can be
+#' predicted at any value of `session` allowed by `formula`. For
+#' example, for `formula = ~ s(session)`, predictions at non-integer
+#' values of `session` trace out the fitted smooth. If `pars` is not
+#' given and density cannot be predicted for `newdata` for this reason,
+#' then only growth rates are returned, along with a message in place
+#' of the density estimates.
+#'
+#' Standard errors on the response scale are calculated using the
+#' delta method. Confidence intervals are calculated on the link
+#' scale, and then back-transformed for the response scale.
 #'
 #' @param object An object of class `acre.twostage`, returned by
 #'   [`fit.twostage()`].
@@ -308,20 +315,96 @@ fit.twostage <- function(fit, formula, session.df = NULL, growth = FALSE, family
 #'   sessions to predict for. If `NULL`, predictions will be returned
 #'   for the sessions used to fit the model (excluding the first, for
 #'   growth rates).
-#' @param par Either `"D"`, for predictions of density, or
-#'   `"lambda"`, for predictions of growth rates from the previous
-#'   session. Growth rates can only be predicted for models fitted with
-#'   `growth = TRUE`.
-#' @param ... Further arguments passed to the prediction method of the
-#'   package used to fit the model: [`mgcv::predict.gam()`] if
-#'   `engine = "mgcv"`, or [`glmmTMB::predict.glmmTMB()`] if `engine =
-#'   "glmmTMB"`. For example, `type = "response"` returns predicted
-#'   density (or growth rate) rather than log density (or log growth
-#'   rate), and `se.fit = TRUE` also returns standard errors.
+#' @param pars A character vector containing any of `"D"`, for
+#'   density, and `"lambda"`, for growth rates from the previous
+#'   session. Growth rates are only available for models fitted with
+#'   `growth = TRUE`. If `NULL`, all available parameters are returned.
+#' @param type Either `"response"`, for density (or growth rates), or
+#'   `"link"`, for log density (or log growth rates).
+#' @param se.fit Logical. If `TRUE`, standard errors are returned.
+#' @param confidence Logical. If `TRUE`, confidence intervals are
+#'   returned.
+#' @param level The confidence level for confidence intervals.
+#' @param ... For S3 compatibility.
+#'
+#' @return A list of class `predict.acre`, with a component for each
+#'   parameter in `pars`. Each is a data frame with a row for each row
+#'   of `newdata`, and columns `Estimate`, then `StdError` if `se.fit =
+#'   TRUE`, then `Lower` and `Upper` if `confidence = TRUE`.
 #'
 #' @export
-predict.acre.twostage <- function(object, newdata = NULL, par = c("D", "lambda"), ...){
-  par <- match.arg(par)
+predict.acre.twostage <- function(object, newdata = NULL, pars = NULL, type = "response",
+                                  se.fit = TRUE, confidence = TRUE, level = 0.95, ...){
+  stopifnot(length(type) == 1, type %in% c("link", "response"))
+  growth <- object$growth
+  available <- if (is.null(growth)) "D" else c("D", "lambda")
+  pars.given <- !is.null(pars)
+  if (!pars.given){
+    pars <- available
+  }
+  if ("lambda" %in% pars && is.null(growth)){
+    stop("Growth rates can only be predicted for models fitted with 'growth = TRUE'.")
+  }
+  if (!all(pars %in% available)){
+    stop("Argument 'pars' only accepts ", paste0("'", available, "'", collapse = " and "),
+         " for this model.")
+  }
+  ## The link function, for back-transformation.
+  fit.noclass <- object
+  class(fit.noclass) <- class(fit.noclass)[-1]
+  link <- stats::make.link(stats::family(fit.noclass)$link)
+  z <- stats::qnorm(1 - (1 - level)/2)
+  output <- vector("list", length(pars))
+  names(output) <- pars
+  for (i in pars){
+    ## By default, predicting for the sessions used to fit the model.
+    nd <- newdata
+    if (is.null(nd)){
+      nd <- object$session.df
+      if (i == "lambda"){
+        nd <- nd[-1, , drop = FALSE]
+      }
+    }
+    ## Density can't be predicted between sessions under growth-rate
+    ## models, but growth rates can be, so a message is returned
+    ## instead unless density has been asked for explicitly.
+    if (!pars.given && i == "D" && !is.null(growth) &&
+        (is.null(nd$session) || !is.numeric(nd$session) || any(nd$session != round(nd$session)))){
+      output[[i]] <- paste0("Estimates not provided, because density is only defined at sessions for ",
+                            "models fitted with 'growth = TRUE', and 'session' in 'newdata' ",
+                            "does not only take whole-number values.")
+      next
+    }
+    lp <- twostage.link.predict(object, nd, i)
+    out <- data.frame(Estimate = if (type == "link") lp$fit else link$linkinv(lp$fit))
+    if (se.fit){
+      out$StdError <- if (type == "link") lp$se else abs(link$mu.eta(lp$fit)) * lp$se
+    }
+    if (confidence){
+      lower <- lp$fit - z*lp$se
+      upper <- lp$fit + z*lp$se
+      if (type == "response"){
+        lower <- link$linkinv(lower)
+        upper <- link$linkinv(upper)
+      }
+      out$Lower <- lower
+      out$Upper <- upper
+    }
+    output[[i]] <- out
+  }
+  class(output) <- "predict.acre"
+  output
+}
+
+## Predictions on the link scale, and their standard errors, from a
+## two-stage model.
+##
+## object:  An object of class acre.twostage.
+## newdata: A data frame of covariates.
+## par:     Either "D" or "lambda".
+##
+## Returns a list with components 'fit' and 'se', both vectors.
+twostage.link.predict <- function(object, newdata, par){
   ## Stripping off the acre.twostage class to access the prediction
   ## method from the package used to fit the model.
   fit.noclass <- object
@@ -330,16 +413,6 @@ predict.acre.twostage <- function(object, newdata = NULL, par = c("D", "lambda")
     stop("Prediction is not implemented for models of class '", class(fit.noclass)[1], "'.")
   }
   growth <- object$growth
-  if (is.null(growth) && par == "lambda"){
-    stop("Growth rates can only be predicted for models fitted with 'growth = TRUE'.")
-  }
-  ## By default, predicting for the sessions used to fit the model.
-  if (is.null(newdata)){
-    newdata <- object$session.df
-    if (par == "lambda"){
-      newdata <- newdata[-1, , drop = FALSE]
-    }
-  }
   n.new <- nrow(newdata)
   ## For growth-rate models, the data frame holds the columns for
   ## log(D_1) and the (cumulative sums of) log growth rates.
@@ -385,8 +458,8 @@ predict.acre.twostage <- function(object, newdata = NULL, par = c("D", "lambda")
     full.newdata$XX <- matrix(0, nrow = n.new, ncol = n.Xcols)
     full.newdata$full.offset <- rep(0, n.new)
   }
-  pred <- predict(fit.noclass, newdata = full.newdata, ...)
-  pred
+  pred <- predict(fit.noclass, newdata = full.newdata, type = "link", se.fit = TRUE)
+  list(fit = as.vector(pred$fit), se = as.vector(pred$se.fit))
 }
 
 ## Sets up the growth-rate model for fit.twostage().
@@ -487,7 +560,7 @@ growth.design.D <- function(object, newdata){
     stop("The variable 'session' must be in 'newdata' to predict density from a model fitted with 'growth = TRUE'.")
   }
   if (!is.numeric(s) || any(s < 1) || any(s != round(s))){
-    stop("Density is only defined at sessions for models fitted with 'growth = TRUE', so 'session' in 'newdata' must take values 1, 2, ..., and so on. To predict growth rates between sessions, use par = \"lambda\".")
+    stop("Density is only defined at sessions for models fitted with 'growth = TRUE', so 'session' in 'newdata' must take values 1, 2, ..., and so on. To predict growth rates between sessions, use pars = \"lambda\".")
   }
   max.s <- max(s)
   ## Covariates for the growth rate into each of sessions 2, 3, ...,

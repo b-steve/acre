@@ -491,7 +491,7 @@ get.par.extend.matrix <- function(fit, mask, traps, session=1, newdata=NULL,
     ext_par_names <- intersect(ext_par_names, pars)
   }
   ext_par_values <- predict(fit, newdata = ext_par_newdata, se.fit = F,
-                            confidence = F, realnames = ext_par_names)
+                            confidence = F, pars = ext_par_names)
 
   par_values <- list()
   ## Reformat the predicted values.

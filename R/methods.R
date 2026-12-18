@@ -581,13 +581,16 @@ AIC.acre <- function(..., k = 2) {
 #' @param se.fit a logical value indicates whether to show standard error.
 #' @param confidence a logical value indicates whether to show confidence interval.
 #' @param level a numeric value indicates the confident level, default is 0.95.
-#' @param realnames a character vector containing any parameter names.
-#' @param ... For S3 compatibility.
+#' @param pars a character vector containing any parameter names. If `NULL`, all parameters
+#'             are returned.
+#' @param ... For S3 compatibility. The argument `realnames`, the old name of `pars`, is
+#'            deprecated, but still accepted here.
 #' @return (Still to write)
 #' @export
 predict.acre <- function(object, type = 'response', newdata = NULL, se.fit = TRUE, confidence = TRUE,
-                            level = 0.95, realnames = NULL, ...){
-  predict.estimates(object, type, newdata, se.fit, confidence, level, realnames)
+                            level = 0.95, pars = NULL, ...){
+  pars <- deprecated.realnames(pars, ...)
+  predict.estimates(object, type, newdata, se.fit, confidence, level, pars)
 }
 
 
@@ -600,23 +603,25 @@ predict.acre <- function(object, type = 'response', newdata = NULL, se.fit = TRU
 #' @param se.fit a logical value indicates whether to show standard error.
 #' @param confidence a logical value indicates whether to show confidence interval.
 #' @param level a numeric value indicates the confident level, default is 0.95.
-#' @param realnames a character vector, the same as "predict.acre()".
+#' @param pars a character vector, the same as "predict.acre()".
 #' @param correct.bias a logical value indicates whether to apply the bias correction method to the
 #'                     point estimations and the confidence intervals. The method is described in the
 #'                     functions "coef.acreboot()" and "confint.acreboot()".
 #' @param from.boot a logical value indicates whether to extract standard error and confidence interval
 #'                  from the bootstrap results.
-#' @param ... For S3 compatibility.
+#' @param ... For S3 compatibility. The argument `realnames`, the old name of `pars`, is
+#'            deprecated, but still accepted here.
 #' @return (Still to write)
 #' @export
 predict.acreboot <- function(object, type = 'response', newdata = NULL, se.fit = TRUE, confidence = TRUE,
-                             level = 0.95, realnames = NULL, correct.bias = FALSE, from.boot = TRUE, ...){
+                             level = 0.95, pars = NULL, correct.bias = FALSE, from.boot = TRUE, ...){
+  pars <- deprecated.realnames(pars, ...)
   if(!from.boot){
     if(correct.bias) message(paste0("The argument 'correct.bias' will be ignored as the confidence",
                                     " interval is not from bootstrap results."))
     correct.bias <- FALSE
   }
-  predict.estimates(object, type, newdata, se.fit, confidence, level, realnames,
+  predict.estimates(object, type, newdata, se.fit, confidence, level, pars,
                     boot.opts = list(correct.bias = correct.bias, from.boot = from.boot))
 }
 
@@ -929,17 +934,26 @@ std.from.vcov <- function(output.vcov, object, types, pars, newdata, show.fixed.
 ## The predictions for predict.acre() and predict.acreboot(): for each parameter, its estimate, and
 ## optionally its standard error and confidence interval. The bootstrap options (correct.bias and
 ## from.boot) are passed on to coef(), stdEr() and confint() in boot.opts.
-predict.estimates <- function(fit, type, newdata, se.fit, confidence, level, realnames, boot.opts = list()){
+## Allows the deprecated argument 'realnames' of predict.acre() and predict.acreboot(), now 'pars'.
+deprecated.realnames <- function(pars, ..., realnames = NULL){
+  if(!is.null(realnames)){
+    warning("The argument 'realnames' is deprecated; use 'pars' instead.", call. = FALSE)
+    if(is.null(pars)) pars <- realnames
+  }
+  pars
+}
+
+predict.estimates <- function(fit, type, newdata, se.fit, confidence, level, pars, boot.opts = list()){
   stopifnot(all(type %in% c('link', 'response'), length(type) == 1))
   type <- if(type == 'response') 'fitted' else 'linked'
 
   ## Under the conditional likelihood, D is not estimated.
   available <- get.param.og(fit)
   if(fit$CL) available <- setdiff(available, "D")
-  if(!is.null(realnames) && any(!realnames %in% get.param.og(fit))){
-    stop("Argument 'realnames' only accept parameters' name in this model.")
+  if(!is.null(pars) && any(!pars %in% get.param.og(fit))){
+    stop("Argument 'pars' only accept parameters' name in this model.")
   }
-  realnames <- select.pars(if(is.null(realnames)) NULL else intersect(realnames, available), available)
+  pars <- select.pars(if(is.null(pars)) NULL else intersect(pars, available), available)
 
   par_fixed_name <- get.fixed.par.name(fit)
   par_ext_name <- get.par.extend.name(fit)
@@ -948,10 +962,10 @@ predict.estimates <- function(fit, type, newdata, se.fit, confidence, level, rea
   coef.opts <- boot.opts[names(boot.opts) == "correct.bias"]
   var.opts <- boot.opts[names(boot.opts) == "from.boot"]
 
-  output <- vector('list', length(realnames))
-  names(output) <- realnames
+  output <- vector('list', length(pars))
+  names(output) <- pars
 
-  for(i in realnames){
+  for(i in pars){
     if(i %in% par_ext_name){
       if(!all(par_ext_vars[[i]] %in% newdata_vars)){
         n_row <- 0
