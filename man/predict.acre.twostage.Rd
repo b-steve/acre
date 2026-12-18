@@ -4,7 +4,16 @@
 \alias{predict.acre.twostage}
 \title{Predict population density from covariates}
 \usage{
-\method{predict}{acre.twostage}(object, newdata = NULL, ...)
+\method{predict}{acre.twostage}(
+  object,
+  newdata = NULL,
+  pars = NULL,
+  type = "response",
+  se.fit = TRUE,
+  confidence = TRUE,
+  level = 0.95,
+  ...
+)
 }
 \arguments{
 \item{object}{An object of class \code{acre.twostage}, returned by
@@ -12,15 +21,57 @@
 
 \item{newdata}{An optional data frame with covariate values of
 sessions to predict for. If \code{NULL}, predictions will be returned
-for the sessions used to fit the model.}
+for the sessions used to fit the model (excluding the first, for
+growth rates).}
 
-\item{...}{Further arguments passed to the prediction method of the
-package used to fit the model: \code{\link[mgcv:predict.gam]{mgcv::predict.gam()}} if
-\code{engine = "mgcv"}, or \code{\link[glmmTMB:predict.glmmTMB]{glmmTMB::predict.glmmTMB()}} if \code{engine = "glmmTMB"}. For example, \code{type = "response"} returns predicted
-density rather than log density, and \code{se.fit = TRUE} also returns
-standard errors.}
+\item{pars}{A character vector containing any of \code{"D"}, for
+density, and \code{"lambda"}, for growth rates from the previous
+session. Growth rates are only available for models fitted with
+\code{growth = TRUE}. If \code{NULL}, all available parameters are returned.}
+
+\item{type}{Either \code{"response"}, for density (or growth rates), or
+\code{"link"}, for log density (or log growth rates).}
+
+\item{se.fit}{Logical. If \code{TRUE}, standard errors are returned.}
+
+\item{confidence}{Logical. If \code{TRUE}, confidence intervals are
+returned.}
+
+\item{level}{The confidence level for confidence intervals.}
+
+\item{...}{For S3 compatibility.}
+}
+\value{
+A list of class \code{predict.acre}, with a component for each
+parameter in \code{pars}. Each is a data frame with a row for each row
+of \code{newdata}, and columns \code{Estimate}, then \code{StdError} if \code{se.fit = TRUE}, then \code{Lower} and \code{Upper} if \code{confidence = TRUE}.
 }
 \description{
 Predicts population density values based on covariates, including
-for new sessions not present in the initial data set.
+for new sessions not present in the initial data set. For a model
+fitted with \code{growth = TRUE}, also predicts growth rates between
+sessions. The output takes the same form as that of
+\code{\link[=predict.acre]{predict.acre()}}.
+}
+\details{
+For a model fitted with \code{growth = TRUE}, density is only defined at
+sessions, so to predict density the variable \code{session} in \code{newdata}
+must be a whole number. The density of session \eqn{s} depends on
+the growth rates of all sessions up to \eqn{s}: those for sessions
+used to fit the model use the covariates used to fit the model, and
+those for later sessions use the covariates in \code{newdata}, which
+must then have a row for every session up to the last one
+requested. The covariates in each row of \code{newdata} are used for the
+growth rate into that row's session. The growth rate \eqn{\lambda_t
+= D_t / D_{t - 1}} is a function of the covariates, so it can be
+predicted at any value of \code{session} allowed by \code{formula}. For
+example, for \code{formula = ~ s(session)}, predictions at non-integer
+values of \code{session} trace out the fitted smooth. If \code{pars} is not
+given and density cannot be predicted for \code{newdata} for this reason,
+then only growth rates are returned, along with a message in place
+of the density estimates.
+
+Standard errors on the response scale are calculated using the
+delta method. Confidence intervals are calculated on the link
+scale, and then back-transformed for the response scale.
 }

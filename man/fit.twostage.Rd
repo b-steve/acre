@@ -8,6 +8,7 @@ fit.twostage(
   fit,
   formula,
   session.df = NULL,
+  growth = FALSE,
   family = "poisson",
   REML = TRUE,
   engine = c("glmmTMB", "mgcv"),
@@ -30,6 +31,10 @@ that provided to \code{\link[=fit.acre]{fit.acre()}} or \code{\link[secr:secr.fi
 when creating \code{fit}. If it contains a column \code{session}, it must
 be the session index, taking values 1, 2, and so on.}
 
+\item{growth}{Logical. If \code{TRUE}, then \code{formula} models the log of
+the population growth rate between consecutive sessions, rather
+than log density. See 'Details'.}
+
 \item{family}{Passed to the \code{family} argument of the model-fitting
 function, either \code{\link[glmmTMB:glmmTMB]{glmmTMB::glmmTMB()}} or \code{\link[mgcv:gam]{mgcv::gam()}}.}
 
@@ -51,4 +56,35 @@ method.}
 \description{
 Fits a model to estimate variation in density over space and time,
 based on an initial conditional-likelihood SCR model fit.
+}
+\details{
+If \code{growth = TRUE}, then density changes over time through growth
+rates, using the parameterisation that \code{\link[secr:secr.fit]{secr::secr.fit()}} uses
+with \code{details = list(Dlambda = TRUE)}. Density in the first session,
+\eqn{D_1}, is a free parameter, and density in session \eqn{s > 1}
+is \eqn{D_s = D_1 \lambda_2 \cdots \lambda_s}, where
+\eqn{\lambda_t = D_t / D_{t - 1}} is the growth rate from session
+\eqn{t - 1} to session \eqn{t}. The model for \eqn{\log(\lambda_t)}
+is given by \code{formula}, using the covariates of session \eqn{t}, so
+that, for example, \code{~ 1} gives a constant growth rate, \code{~ factor(session)} gives each growth rate its own parameter, and \code{~ s(session, k = 5)} gives a smooth growth rate over time. As in
+secr, the basis functions of smooths (and the levels of factors) are
+set up from the covariates of all sessions, including the first,
+but the growth rate into the first session is not part of the
+model. Any coefficients that this leaves redundant, such as the
+intercept or one session's level for \code{~ factor(session)}, are
+dropped. Penalised smooths are only
+available with \code{engine = "mgcv"}, and further random effects are not
+available with \code{growth = TRUE}. See \code{\link[=predict.acre.twostage]{predict.acre.twostage()}} for
+predictions of density and growth rates.
+
+With \code{growth = TRUE}, the sessions must form a single time series
+of the same population, in time order: session \eqn{t} must be the
+next survey after session \eqn{t - 1}. This is not checked. For
+example, sessions from several sites surveyed at the same time
+cannot be used, because growth rates would be estimated between one
+site and the next. The sessions do not need to be evenly spaced in
+time, but each growth rate is for the whole interval from one
+session to the next, however long it is, so with unequal intervals
+it may be sensible to include the interval length as a covariate in
+\code{formula}.
 }

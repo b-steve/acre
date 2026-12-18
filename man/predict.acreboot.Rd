@@ -11,7 +11,7 @@
   se.fit = TRUE,
   confidence = TRUE,
   level = 0.95,
-  realnames = NULL,
+  pars = NULL,
   correct.bias = FALSE,
   from.boot = TRUE,
   ...
@@ -30,7 +30,7 @@
 
 \item{level}{a numeric value indicates the confident level, default is 0.95.}
 
-\item{realnames}{a character vector, the same as "predict.acre()".}
+\item{pars}{a character vector, the same as "predict.acre()".}
 
 \item{correct.bias}{a logical value indicates whether to apply the bias correction method to the
 point estimations and the confidence intervals. The method is described in the
@@ -39,7 +39,8 @@ functions "coef.acreboot()" and "confint.acreboot()".}
 \item{from.boot}{a logical value indicates whether to extract standard error and confidence interval
 from the bootstrap results.}
 
-\item{...}{For S3 compatibility.}
+\item{...}{For S3 compatibility. The argument \code{realnames}, the old name of \code{pars}, is
+deprecated, but still accepted here.}
 }
 \value{
 (Still to write)

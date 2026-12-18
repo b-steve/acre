@@ -11,7 +11,7 @@
   se.fit = TRUE,
   confidence = TRUE,
   level = 0.95,
-  realnames = NULL,
+  pars = NULL,
   ...
 )
 }
@@ -32,9 +32,11 @@ will not be shown.}
 
 \item{level}{a numeric value indicates the confident level, default is 0.95.}
 
-\item{realnames}{a character vector containing any parameter names.}
+\item{pars}{a character vector containing any parameter names. If \code{NULL}, all parameters
+are returned.}
 
-\item{...}{For S3 compatibility.}
+\item{...}{For S3 compatibility. The argument \code{realnames}, the old name of \code{pars}, is
+deprecated, but still accepted here.}
 }
 \value{
 (Still to write)
