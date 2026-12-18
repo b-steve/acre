@@ -15,6 +15,9 @@
 #'   that provided to [`acre::fit.acre()`] or [`secr::secr.fit()`]
 #'   when creating `fit`. If it contains a column `session`, it must
 #'   be the session index, taking values 1, 2, and so on.
+#' @param growth Logical. If `TRUE`, then `formula` models the log of
+#'   the population growth rate between consecutive sessions, rather
+#'   than log density. See 'Details'.
 #' @param family Passed to the `family` argument of the model-fitting
 #'   function, either [`glmmTMB::glmmTMB()`] or [`mgcv::gam()`].
 #' @param REML Logical. If `TRUE`, then restricted maximum likelihood
@@ -31,8 +34,42 @@
 #'   [`mgcv::gam()`] to choose the smoothing parameter estimation
 #'   method.
 #'
+#' @details
+#'
+#' If `growth = TRUE`, then density changes over time through growth
+#' rates, using the parameterisation that [`secr::secr.fit()`] uses
+#' with `details = list(Dlambda = TRUE)`. Density in the first session,
+#' \eqn{D_1}, is a free parameter, and density in session \eqn{s > 1}
+#' is \eqn{D_s = D_1 \lambda_2 \cdots \lambda_s}, where
+#' \eqn{\lambda_t = D_t / D_{t - 1}} is the growth rate from session
+#' \eqn{t - 1} to session \eqn{t}. The model for \eqn{\log(\lambda_t)}
+#' is given by `formula`, using the covariates of session \eqn{t}, so
+#' that, for example, `~ 1` gives a constant growth rate, `~
+#' factor(session)` gives each growth rate its own parameter, and `~
+#' s(session, k = 5)` gives a smooth growth rate over time. As in
+#' secr, the basis functions of smooths (and the levels of factors) are
+#' set up from the covariates of all sessions, including the first,
+#' but the growth rate into the first session is not part of the
+#' model. Any coefficients that this leaves redundant, such as the
+#' intercept or one session's level for `~ factor(session)`, are
+#' dropped. Penalised smooths are only
+#' available with `engine = "mgcv"`, and further random effects are not
+#' available with `growth = TRUE`. See [`predict.acre.twostage()`] for
+#' predictions of density and growth rates.
+#'
+#' With `growth = TRUE`, the sessions must form a single time series
+#' of the same population, in time order: session \eqn{t} must be the
+#' next survey after session \eqn{t - 1}. This is not checked. For
+#' example, sessions from several sites surveyed at the same time
+#' cannot be used, because growth rates would be estimated between one
+#' site and the next. The sessions do not need to be evenly spaced in
+#' time, but each growth rate is for the whole interval from one
+#' session to the next, however long it is, so with unequal intervals
+#' it may be sensible to include the interval length as a covariate in
+#' `formula`.
+#'
 #' @export
-fit.twostage <- function(fit, formula, session.df = NULL, family = "poisson", REML = TRUE, engine = c("glmmTMB", "mgcv"), ...){
+fit.twostage <- function(fit, formula, session.df = NULL, growth = FALSE, family = "poisson", REML = TRUE, engine = c("glmmTMB", "mgcv"), ...){
   engine <- match.arg(engine)
   ## Extracting required objects from an acre model fit.
   if(class(fit) %in% c("acre_tmb", "acre")){
@@ -129,6 +166,10 @@ fit.twostage <- function(fit, formula, session.df = NULL, family = "poisson", RE
   log.sl <- log(survey.length)
   ## Offset.
   full.offset <- log.esa + log.sl
+  ## Setting up the design matrix for the growth-rate model.
+  if (growth){
+    growth.info <- growth.setup(formula, full.session.df, engine)
+  }
   ## Second-stage model via glmmTMB.
   if(engine == "glmmTMB"){
     ## Sorting out variance-covariance matrix for the random effects.
@@ -138,16 +179,30 @@ fit.twostage <- function(fit, formula, session.df = NULL, family = "poisson", RE
     z.terms <- paste0("us(0 + ",
                       paste0("X", 1:n.pars, collapse = " + "),
                       " | dummy)")
-    ## Updating formula to include the variance-propagation terms.
-    full.formula <- update(formula,
-                           paste("n ~ . +", z.terms))
-    ## Data frame including n, covariates, and variance-propagation
-    ## variables.
-    df <- data.frame(n = n, full.session.df, Z, dummy = factor(1))
-    ## Sorting out fixed variance-covariance parameters and the map
-    ## object, which varies depending on whether or not we have
-    ## further random effects.
-    has.random <- grepl("\\|", deparse(formula))
+    if (growth){
+      ## The linear predictor is log(D_1), plus the cumulative sums of
+      ## the log growth rates, each with its own column.
+      LX <- growth.info$LX
+      colnames(LX) <- paste0(".g", seq_len(ncol(LX)))
+      full.formula <- stats::as.formula(paste("n ~ 0 + .D1 +",
+                                              paste(colnames(LX), collapse = " + "),
+                                              "+", z.terms))
+      Z.growth <- Z
+      colnames(Z.growth) <- paste0("X", 1:n.pars)
+      df <- data.frame(n = n, .D1 = 1, LX, Z.growth, dummy = factor(1), check.names = FALSE)
+      has.random <- FALSE
+    } else {
+      ## Updating formula to include the variance-propagation terms.
+      full.formula <- update(formula,
+                             paste("n ~ . +", z.terms))
+      ## Data frame including n, covariates, and variance-propagation
+      ## variables.
+      df <- data.frame(n = n, full.session.df, Z, dummy = factor(1))
+      ## Sorting out fixed variance-covariance parameters and the map
+      ## object, which varies depending on whether or not we have
+      ## further random effects.
+      has.random <- grepl("\\|", deparse(formula))
+    }
     if(has.random){
       v.pars.start <- c(0, v.pars)  
       map.theta <- factor(c(1, rep(NA, length(v.pars))))  
@@ -175,8 +230,25 @@ fit.twostage <- function(fit, formula, session.df = NULL, family = "poisson", RE
     df$XX <- Z
     ## Converting variance-covariance matrix to Hessian.
     hess.theta <- solve(v.theta)
-    ## Updating formula to include the variance-propagation terms.
-    full.formula <- update(formula, n ~ . + offset(full.offset) + XX)
+    ## Penalties on the variance-propagation terms.
+    para.pen <- list(XX = list(hess.theta, sp = 1))
+    if (growth){
+      ## The linear predictor is log(D_1), plus the cumulative sums of
+      ## the log growth rates, which enter as a single matrix
+      ## covariate, '.growth', penalised in the same way as the
+      ## smooths in 'formula'.
+      df <- data.frame(n = n, .D1 = rep(1, n.sessions), full.offset = full.offset,
+                       check.names = FALSE)
+      df$XX <- Z
+      df$.growth <- growth.info$LX
+      full.formula <- n ~ 0 + .D1 + .growth + offset(full.offset) + XX
+      if (length(growth.info$S) > 0){
+        para.pen$.growth <- c(growth.info$S, list(sp = rep(-1, length(growth.info$S))))
+      }
+    } else {
+      ## Updating formula to include the variance-propagation terms.
+      full.formula <- update(formula, n ~ . + offset(full.offset) + XX)
+    }
     ## Wrapper so that a 'method' argument in '...' is passed to
     ## gam(), with the default set by 'REML'.
     fit.gam <- function(..., method = if (REML) "REML" else "GCV.Cp"){
@@ -189,7 +261,7 @@ fit.twostage <- function(fit, formula, session.df = NULL, family = "poisson", RE
     ## estimates it.
     fit.varprop <- fit.gam(
       formula = full.formula,
-      paraPen = list(XX = list(hess.theta, sp = 1)),
+      paraPen = para.pen,
       family  = family,
       data    = df,
       ...)
@@ -197,6 +269,13 @@ fit.twostage <- function(fit, formula, session.df = NULL, family = "poisson", RE
   ## Keeping the session-level covariate data, for predictions at the
   ## sessions used to fit the model.
   fit.varprop$session.df <- full.session.df
+  ## Number of variance-propagation terms, for predictions.
+  fit.varprop$n.varprop <- n.pars
+  ## Information for predictions from the growth-rate model.
+  if (growth){
+    fit.varprop$growth <- list(template = growth.info$template,
+                               n.sessions = n.sessions)
+  }
   class(fit.varprop) <- c("acre.twostage", class(fit.varprop))
   fit.varprop
 }
@@ -204,52 +283,244 @@ fit.twostage <- function(fit, formula, session.df = NULL, family = "poisson", RE
 #' Predict population density from covariates
 #'
 #' Predicts population density values based on covariates, including
-#' for new sessions not present in the initial data set.
+#' for new sessions not present in the initial data set. For a model
+#' fitted with `growth = TRUE`, also predicts growth rates between
+#' sessions.
+#'
+#' For a model fitted with `growth = TRUE`, density is only defined at
+#' sessions, so with `par = "D"` the variable `session` in `newdata`
+#' must be a whole number. The density of session \eqn{s} depends on
+#' the growth rates of all sessions up to \eqn{s}: those for sessions
+#' used to fit the model use the covariates used to fit the model, and
+#' those for later sessions use the covariates in `newdata`, which
+#' must then have a row for every session up to the last one
+#' requested. The covariates in each row of `newdata` are used for the
+#' growth rate into that row's session. The growth rate \eqn{\lambda_t
+#' = D_t / D_{t - 1}}, predicted with `par = "lambda"`, is a function
+#' of the covariates, so it can be predicted at any value of `session`
+#' allowed by `formula`. For example, for `formula = ~ s(session)`,
+#' predictions at non-integer values of `session` trace out the fitted
+#' smooth.
 #'
 #' @param object An object of class `acre.twostage`, returned by
 #'   [`fit.twostage()`].
 #' @param newdata An optional data frame with covariate values of
 #'   sessions to predict for. If `NULL`, predictions will be returned
-#'   for the sessions used to fit the model.
+#'   for the sessions used to fit the model (excluding the first, for
+#'   growth rates).
+#' @param par Either `"D"`, for predictions of density, or
+#'   `"lambda"`, for predictions of growth rates from the previous
+#'   session. Growth rates can only be predicted for models fitted with
+#'   `growth = TRUE`.
 #' @param ... Further arguments passed to the prediction method of the
 #'   package used to fit the model: [`mgcv::predict.gam()`] if
 #'   `engine = "mgcv"`, or [`glmmTMB::predict.glmmTMB()`] if `engine =
 #'   "glmmTMB"`. For example, `type = "response"` returns predicted
-#'   density rather than log density, and `se.fit = TRUE` also returns
-#'   standard errors.
+#'   density (or growth rate) rather than log density (or log growth
+#'   rate), and `se.fit = TRUE` also returns standard errors.
 #'
 #' @export
-predict.acre.twostage <- function(object, newdata = NULL, ...){
+predict.acre.twostage <- function(object, newdata = NULL, par = c("D", "lambda"), ...){
+  par <- match.arg(par)
   ## Stripping off the acre.twostage class to access the prediction
   ## method from the package used to fit the model.
   fit.noclass <- object
   class(fit.noclass) <- class(fit.noclass)[-1]
+  if (!inherits(fit.noclass, c("glmmTMB", "gam"))){
+    stop("Prediction is not implemented for models of class '", class(fit.noclass)[1], "'.")
+  }
+  growth <- object$growth
+  if (is.null(growth) && par == "lambda"){
+    stop("Growth rates can only be predicted for models fitted with 'growth = TRUE'.")
+  }
   ## By default, predicting for the sessions used to fit the model.
   if (is.null(newdata)){
     newdata <- object$session.df
+    if (par == "lambda"){
+      newdata <- newdata[-1, , drop = FALSE]
+    }
   }
   n.new <- nrow(newdata)
+  ## For growth-rate models, the data frame holds the columns for
+  ## log(D_1) and the (cumulative sums of) log growth rates.
+  if (!is.null(growth)){
+    if (par == "D"){
+      LX <- growth.design.D(object, newdata)
+      D1 <- rep(1, n.new)
+    } else {
+      LX <- growth.design(growth$template, newdata)
+      D1 <- rep(0, n.new)
+    }
+  }
   ## Adding the variance propagation terms into the data frame. These
   ## are set to zero, along with the offset, so that predictions are
   ## of density, rather than expected numbers of detections.
+  n.Xcols <- object$n.varprop
   if (inherits(fit.noclass, "glmmTMB")){
-    orig.frame <- fit.noclass$frame
-    n.Xcols <- sum(startsWith(colnames(orig.frame), "X"))
+    if (is.null(n.Xcols)){
+      ## Fits from earlier versions of the package.
+      n.Xcols <- sum(startsWith(colnames(fit.noclass$frame), "X"))
+    }
     X.df <- data.frame(matrix(0, nrow = n.new, ncol = n.Xcols))
-    full.newdata <- cbind(newdata, X.df, dummy = rep(1, n.new),
-                          full.offset = rep(0, n.new))
-  } else if (inherits(fit.noclass, "gam")){
-    ## The variance propagation terms enter the gam() model as a
-    ## single matrix covariate, 'XX'.
-    n.Xcols <- ncol(fit.noclass$model$XX)
-    full.newdata <- newdata
-    full.newdata$XX <- matrix(0, nrow = n.new, ncol = n.Xcols)
+    if (is.null(growth)){
+      full.newdata <- cbind(newdata, X.df)
+    } else {
+      colnames(LX) <- paste0(".g", seq_len(ncol(LX)))
+      full.newdata <- data.frame(.D1 = D1, LX, X.df, check.names = FALSE)
+    }
+    full.newdata$dummy <- rep(1, n.new)
     full.newdata$full.offset <- rep(0, n.new)
   } else {
-    stop("Prediction is not implemented for models of class '", class(fit.noclass)[1], "'.")
+    ## The variance propagation terms enter the gam() model as a
+    ## single matrix covariate, 'XX'.
+    if (is.null(n.Xcols)){
+      n.Xcols <- ncol(fit.noclass$model$XX)
+    }
+    if (is.null(growth)){
+      full.newdata <- newdata
+    } else {
+      full.newdata <- data.frame(.D1 = D1, check.names = FALSE)
+      full.newdata$.growth <- LX
+    }
+    full.newdata$XX <- matrix(0, nrow = n.new, ncol = n.Xcols)
+    full.newdata$full.offset <- rep(0, n.new)
   }
   pred <- predict(fit.noclass, newdata = full.newdata, ...)
   pred
+}
+
+## Sets up the growth-rate model for fit.twostage().
+##
+## formula:    The formula for the log growth rates.
+## session.df: Session-level covariates, with a row for each session.
+## engine:     The package used to fit the model.
+##
+## Returns a list with the template model (see growth.template()), the
+## matrix LX, which multiplies the growth-rate coefficients to give
+## log(D_s) - log(D_1) for each session s, and a list of penalty
+## matrices for these coefficients.
+growth.setup <- function(formula, session.df, engine){
+  n.sessions <- nrow(session.df)
+  if (n.sessions < 2){
+    stop("Growth rates can only be modelled with two or more sessions.")
+  }
+  if (any(grepl("|", deparse(formula), fixed = TRUE))){
+    stop("Random effects of the form (... | ...) are not available with 'growth = TRUE'. For random effects on growth rates, use engine = \"mgcv\" with a smooth such as s(x, bs = \"re\").")
+  }
+  ## As in secr, the basis functions and factor levels are set up from
+  ## the covariates of all sessions, but growth rates are into
+  ## sessions 2, 3, ..., so only the rows for these sessions are used.
+  template <- growth.template(formula, session.df)
+  X <- growth.design(template, session.df[-1, , drop = FALSE])
+  ## Without the first session, some columns may be redundant (e.g.,
+  ## for factor(session), the intercept is the sum of the indicators
+  ## for sessions 2, 3, ...), so only a set of linearly independent
+  ## columns is kept.
+  X.qr <- qr(X)
+  keep <- sort(X.qr$pivot[seq_len(X.qr$rank)])
+  template$growth.keep <- keep
+  X <- X[, keep, drop = FALSE]
+  ## Penalty matrices for the penalised smooths, padded out to cover
+  ## all coefficients, before dropping the redundant ones.
+  n.coef <- length(coef(template))
+  S <- list()
+  for (sm in template$smooth){
+    if (!isTRUE(sm$fixed)){
+      if (engine == "glmmTMB"){
+        stop("Penalised smooths are not available with 'growth = TRUE' and engine = \"glmmTMB\". Use engine = \"mgcv\", or fix the degrees of freedom of the smooth with 'fx = TRUE'.")
+      }
+      ind <- sm$first.para:sm$last.para
+      for (Sj in sm$S){
+        S.full <- matrix(0, n.coef, n.coef)
+        S.full[ind, ind] <- Sj
+        S.full <- S.full[keep, keep, drop = FALSE]
+        if (any(S.full != 0)){
+          S[[length(S) + 1]] <- S.full
+        }
+      }
+    }
+  }
+  list(template = template, LX = growth.cumsum(session.df$session) %*% X, S = S)
+}
+
+## A gam() model of the growth-rate formula, set up from the
+## covariates used to fit the model, so that the design matrix for any
+## covariate values can be obtained with predict(..., type =
+## "lpmatrix"), with the same basis functions and factor levels. The
+## response and coefficients are meaningless.
+growth.template <- function(formula, data){
+  data$.y <- seq_len(nrow(data))
+  formula <- update(formula, .y ~ .)
+  G <- mgcv::gam(formula, data = data, fit = FALSE)
+  sp <- if (length(G$sp) > 0) rep(1, length(G$sp)) else NULL
+  suppressWarnings(mgcv::gam(formula, data = data, sp = sp))
+}
+
+## The design matrix for the log growth rates, for new data.
+growth.design <- function(template, newdata){
+  X <- predict(template, newdata = newdata, type = "lpmatrix")
+  attr(X, "model.offset") <- NULL
+  X <- unname(X)
+  ## Keeping only the linearly independent columns; see growth.setup().
+  if (!is.null(template$growth.keep)){
+    X <- X[, template$growth.keep, drop = FALSE]
+  }
+  X
+}
+
+## A matrix with a row for each session in 'session', and a column for
+## each of sessions 2, 3, ..., max(session), with an element of 1 if
+## the growth rate into the column's session contributes to the row's
+## session's density, and 0 otherwise.
+growth.cumsum <- function(session){
+  n.cols <- max(c(session, 1)) - 1
+  outer(session, seq_len(n.cols) + 1, ">=") * 1
+}
+
+## The design matrix for log(D_s) - log(D_1), for new data. See
+## predict.acre.twostage() for how covariates are chosen.
+growth.design.D <- function(object, newdata){
+  template <- object$growth$template
+  n.sessions <- object$growth$n.sessions
+  s <- newdata$session
+  if (is.null(s)){
+    stop("The variable 'session' must be in 'newdata' to predict density from a model fitted with 'growth = TRUE'.")
+  }
+  if (!is.numeric(s) || any(s < 1) || any(s != round(s))){
+    stop("Density is only defined at sessions for models fitted with 'growth = TRUE', so 'session' in 'newdata' must take values 1, 2, ..., and so on. To predict growth rates between sessions, use par = \"lambda\".")
+  }
+  max.s <- max(s)
+  ## Covariates for the growth rate into each of sessions 2, 3, ...,
+  ## max.s: from the data used to fit the model, and then from
+  ## 'newdata' beyond the last session used to fit the model.
+  path <- object$session.df[-1, , drop = FALSE]
+  path <- path[path$session <= max.s, , drop = FALSE]
+  if (max.s > n.sessions){
+    vars <- unique(c("session", names(template$var.summary)))
+    missing.vars <- setdiff(vars, names(newdata))
+    if (length(missing.vars) > 0){
+      stop("The covariate(s) ", paste(missing.vars, collapse = ", "), " must be in 'newdata'.")
+    }
+    future <- unique(newdata[s > n.sessions, vars, drop = FALSE])
+    needed <- (n.sessions + 1):max.s
+    if (!setequal(future$session, needed) || anyDuplicated(future$session)){
+      stop("To predict density beyond the sessions used to fit the model, 'newdata' must have one set of covariate values for each of sessions ", n.sessions + 1, " to ", max.s, ".")
+    }
+    path <- rbind(path[, vars, drop = FALSE], future[order(future$session), , drop = FALSE])
+  }
+  X.path <- if (nrow(path) > 0) growth.design(template, path) else NULL
+  ## Growth rates up to, but not including, each row's session.
+  LX <- matrix(0, nrow = length(s), ncol = length(template$growth.keep))
+  if (max.s > 2){
+    LX <- growth.cumsum(s - 1) %*% X.path[seq_len(max.s - 2), , drop = FALSE]
+  }
+  ## The growth rate into each row's session, using that row's
+  ## covariates.
+  later <- s > 1
+  if (any(later)){
+    LX[later, ] <- LX[later, , drop = FALSE] + growth.design(template, newdata[later, , drop = FALSE])
+  }
+  LX
 }
 
 #' @importFrom glmmTMB glmmTMB put_cor
