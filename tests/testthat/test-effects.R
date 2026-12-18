@@ -21,7 +21,7 @@ test_that("smooth effects are centred, match predictions, and have standard erro
     eff <- term.effect(fit, "x", x)
     expect_equal(term.effect(fit, "s(x)", x), eff)
     ## The effect differs from the linear predictor only by a constant when y is held fixed.
-    p <- predict(fit, newdata = data.frame(x = x, y = 3), type = "link", realnames = "D")$D$Estimate
+    p <- predict(fit, newdata = data.frame(x = x, y = 3), type = "link", pars = "D")$D$Estimate
     expect_equal(eff$est - p, rep(mean(eff$est - p), length(x)), tolerance = 1e-8)
     expect_true(sd(eff$est) > 0.01)
     ## Like mgcv's, the effect sums to zero over the data used to set up the model.
@@ -55,7 +55,7 @@ test_that("linear effects are centred, and their standard errors are from their 
   ## A quadratic: both terms are included, with the covariance of their coefficients.
   fit <- ihd.effect.fit(~ y + noise + I(noise^2))
   eff <- term.effect(fit, "noise", noise)
-  p <- predict(fit, newdata = data.frame(noise = noise, y = 3), type = "link", realnames = "D")$D$Estimate
+  p <- predict(fit, newdata = data.frame(noise = noise, y = 3), type = "link", pars = "D")$D$Estimate
   expect_equal(eff$est - p, rep(mean(eff$est - p), length(noise)), tolerance = 1e-8)
   expect_equal(mean(term.effect(fit, "noise", mask_noise)$est), 0, tolerance = 1e-8)
   X <- cbind(noise - mean(mask_noise), noise^2 - mean(mask_noise^2))
@@ -72,7 +72,7 @@ test_that("effects of two covariates are surfaces", {
   points <- data.frame(x = mask[c(1, 40, 90), "x"], y = mask[c(1, 40, 90), "y"])
   eff <- term.effect(fit, "s(x,y)", points)
   expect_equal(term.effect(fit, "x", points), eff)
-  p <- predict(fit, newdata = cbind(points, noise = 8), type = "link", realnames = "D")$D$Estimate
+  p <- predict(fit, newdata = cbind(points, noise = 8), type = "link", pars = "D")$D$Estimate
   expect_equal(eff$est - p, rep(mean(eff$est - p), nrow(points)), tolerance = 1e-8)
   ## By default, on a grid of pixels within the mask's buffer of the detectors.
   out <- quiet.plot(fit, type = "effect", term = "s(x,y)", x.pixels = 10, y.pixels = 12, se = TRUE, ask = FALSE)
@@ -144,7 +144,7 @@ test_that("effects are available for factors, for parameters other than D, and f
   ## value.
   eff <- term.effect(fit, "s(height)", c(1, 5), par = "lambda0")
   p <- sapply(c(1, 5), function(h) predict(fit, newdata = data.frame(height = h), type = "link",
-                                           realnames = "lambda0")$lambda0$Estimate)
+                                           pars = "lambda0")$lambda0$Estimate)
   expect_equal(diff(eff$est), diff(p), tolerance = 1e-8)
   expect_true(any(grepl("^lambda0\\.s\\(height\\)\\.1", names(coef(fit)))))
   expect_type(quiet.plot(fit, type = "effect", term = "hab", par = "sigma"), "list")
